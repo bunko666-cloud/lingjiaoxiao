@@ -10,6 +10,18 @@
 
 ---
 
+## Documentation & Pre-Built Releases
+
+- **安裝與操作指南（macOS／Linux 單檔 CLI 與批次目錄處理）**：[docs/CLI_GUIDE.md](docs/CLI_GUIDE.md)
+- **深度技術架構文件（純 Rust 核心、CMap 解碼、浮水印演算法與本地模型學習指南）**：[docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)
+- **預編譯單檔下載（免裝 Rust 與 PostgreSQL）**：[GitHub Release v0.1.1](https://github.com/bunko666-cloud/lingjiaoxiao/releases/tag/v0.1.1)
+  - macOS Apple Silicon (`arm64`): `lingjiaoxiao-v0.1.1-macos-arm64.tar.gz`
+  - macOS Intel (`x86_64`): `lingjiaoxiao-v0.1.1-macos-x86_64.tar.gz`
+  - Linux (`x86_64`): `lingjiaoxiao-v0.1.1-linux-x86_64.tar.gz`
+  - Checksums: `SHA256SUMS.txt`
+
+---
+
 ## Workspace Architecture (Shared Pure-Rust Core)
 
 | Crate | Binary / Artifact | Dependencies | Role |
