@@ -6,12 +6,12 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::Value;
 
-use crate::error::{ParamError, Result};
-use crate::cmap::{build_page_font_map, extract_text_with_font};
+use crate::error::{validate_opts_keys, ParamError, Result};
+use crate::cmap::{build_page_font_map, build_resources_font_map, extract_text_with_font, PageFontMap};
 use crate::pdf_util::{
-    deref_dict, dict_get_string, encode_operations_safe, get_page_content_safe, load_pdf,
-    make_compressed_stream, obj_as_f64, page_ext_gstates, page_resources, resolve_inherited,
-    save_deterministic,
+    deref_dict, dict_get_string, encode_operations_safe, get_page_content_safe,
+    is_diagonal_text_matrix, load_pdf, make_compressed_stream, page_ext_gstates, page_resources,
+    resolve_inherited, save_deterministic,
 };
 
 struct StripOpts {
@@ -39,6 +39,23 @@ impl StripOpts {
             }
             _ => return Err(ParamError::new("opts must be a JSON object")),
         };
+
+        validate_opts_keys(
+            obj,
+            &[
+                "strip_marked_content",
+                "strip_ocg",
+                "strip_low_alpha",
+                "strip_diagonal_text",
+                "strip_repeated_xobjects",
+                "watermark_patterns",
+            ],
+            &[
+                ("patterns", "watermark_patterns"),
+                ("pattern", "watermark_patterns"),
+                ("text_patterns", "watermark_patterns"),
+            ],
+        )?;
 
         let mut watermark_patterns = Vec::new();
         if let Some(arr) = obj.get("watermark_patterns") {
@@ -187,9 +204,7 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
             if in_bt {
                 match op.operator.as_str() {
                     "Tm" if op.operands.len() >= 6 => {
-                        let b = obj_as_f64(&op.operands[1]).unwrap_or(0.0);
-                        let c = obj_as_f64(&op.operands[2]).unwrap_or(0.0);
-                        if b.abs() > 0.05 || c.abs() > 0.05 {
+                        if is_diagonal_text_matrix(&op.operands) {
                             bt_rotated = true;
                         }
                         bt_ops.push(op);
@@ -307,6 +322,10 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
         strip_page_resources(&mut doc, page_id, &low_alpha_names, &repeated_xobj_names, &opts);
     }
 
+    if !opts.watermark_patterns.is_empty() {
+        strip_form_xobjects_by_pattern(&mut doc, &pages, &repeated_xobj_ids, &opts.watermark_patterns)?;
+    }
+
     if opts.strip_ocg {
         if let Ok(cat_id) = doc.trailer.get(b"Root").and_then(Object::as_reference) {
             if let Ok(cat) = doc.get_dictionary_mut(cat_id) {
@@ -364,11 +383,189 @@ fn strip_page_resources(
     }
 }
 
+/// Scan non-repeated Form XObjects (/Subtype /Form) referenced by pages (including nested Form XObjects)
+/// and strip matching `BT ... ET` text blocks when `watermark_patterns` is non-empty.
+/// Non-matching Form XObjects are left untouched.
+fn strip_form_xobjects_by_pattern(
+    doc: &mut Document,
+    pages: &BTreeMap<u32, ObjectId>,
+    repeated_xobj_ids: &BTreeSet<ObjectId>,
+    patterns_lower: &[String],
+) -> Result<()> {
+    let mut visited: BTreeSet<ObjectId> = BTreeSet::new();
+    let mut queue: Vec<(ObjectId, PageFontMap)> = Vec::new();
+
+    for &page_id in pages.values() {
+        let page_fonts = build_page_font_map(doc, page_id);
+        if let Some(res) = page_resources(doc, page_id) {
+            if let Some(xobjs) = res.get(b"XObject").ok().and_then(|o| deref_dict(doc, o)) {
+                for (_, xobj) in xobjs.iter() {
+                    if let Object::Reference(id) = xobj {
+                        if !repeated_xobj_ids.contains(id) && visited.insert(*id) {
+                            queue.push((*id, page_fonts.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut updates: Vec<(ObjectId, Dictionary, Vec<u8>)> = Vec::new();
+    let mut idx = 0;
+    while idx < queue.len() {
+        let (xobj_id, fallback_fonts) = queue[idx].clone();
+        idx += 1;
+
+        let Ok(Object::Stream(stream)) = doc.get_object(xobj_id) else {
+            continue;
+        };
+        let is_form = stream
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .is_some_and(|n| n == b"Form");
+        if !is_form {
+            continue;
+        }
+
+        let mut form_fonts = fallback_fonts;
+        if let Some(res) = stream
+            .dict
+            .get(b"Resources")
+            .ok()
+            .and_then(|o| deref_dict(doc, o))
+        {
+            for (k, v) in build_resources_font_map(doc, res) {
+                form_fonts.insert(k, v);
+            }
+            if let Some(nested) = res.get(b"XObject").ok().and_then(|o| deref_dict(doc, o)) {
+                for (_, xobj) in nested.iter() {
+                    if let Object::Reference(nid) = xobj {
+                        if !repeated_xobj_ids.contains(nid) && visited.insert(*nid) {
+                            queue.push((*nid, form_fonts.clone()));
+                        }
+                    }
+                }
+            }
+        }
+
+        let raw_bytes = stream
+            .decompressed_content()
+            .unwrap_or_else(|_| stream.content.clone());
+        let Ok(content) = Content::decode(&raw_bytes) else {
+            continue;
+        };
+
+        let mut new_ops: Vec<Operation> = Vec::with_capacity(content.operations.len());
+        let mut in_bt = false;
+        let mut bt_ops: Vec<Operation> = Vec::new();
+        let mut bt_text = String::new();
+        let mut cur_font: Option<String> = None;
+        let mut font_stack: Vec<Option<String>> = vec![None];
+        let mut dropped_any = false;
+
+        for op in content.operations {
+            if in_bt {
+                match op.operator.as_str() {
+                    "Tf" => {
+                        if let Some(Object::Name(name)) = op.operands.first() {
+                            let fname = String::from_utf8_lossy(name).to_string();
+                            cur_font = Some(fname.clone());
+                            if let Some(top) = font_stack.last_mut() {
+                                *top = Some(fname);
+                            }
+                        }
+                        bt_ops.push(op);
+                    }
+                    "Tj" | "TJ" | "'" | "\"" => {
+                        let dec = cur_font.as_deref().and_then(|n| form_fonts.get(n));
+                        bt_text.push_str(&extract_text_with_font(&op.operator, &op.operands, dec));
+                        bt_ops.push(op);
+                    }
+                    "ET" => {
+                        bt_ops.push(op);
+                        let lower_text = bt_text.to_lowercase();
+                        let matches = patterns_lower.iter().any(|p| lower_text.contains(p));
+                        if matches {
+                            bt_ops.clear();
+                            dropped_any = true;
+                        } else {
+                            new_ops.extend(bt_ops.drain(..));
+                        }
+                        in_bt = false;
+                        bt_text.clear();
+                    }
+                    _ => bt_ops.push(op),
+                }
+                continue;
+            }
+
+            match op.operator.as_str() {
+                "q" => {
+                    let top = font_stack.last().cloned().unwrap_or(None);
+                    font_stack.push(top);
+                    new_ops.push(op);
+                }
+                "Q" => {
+                    if font_stack.len() > 1 {
+                        font_stack.pop();
+                    }
+                    cur_font = font_stack.last().cloned().unwrap_or(None);
+                    new_ops.push(op);
+                }
+                "Tf" => {
+                    if let Some(Object::Name(name)) = op.operands.first() {
+                        let fname = String::from_utf8_lossy(name).to_string();
+                        cur_font = Some(fname.clone());
+                        if let Some(top) = font_stack.last_mut() {
+                            *top = Some(fname);
+                        }
+                    }
+                    new_ops.push(op);
+                }
+                "BT" => {
+                    in_bt = true;
+                    bt_text.clear();
+                    bt_ops.clear();
+                    bt_ops.push(op);
+                }
+                _ => new_ops.push(op),
+            }
+        }
+
+        if dropped_any {
+            let encoded = encode_operations_safe(&new_ops)?;
+            let mut new_dict = stream.dict.clone();
+            new_dict.remove(b"Length");
+            new_dict.remove(b"Filter");
+            new_dict.remove(b"DecodeParms");
+            updates.push((xobj_id, new_dict, encoded));
+        }
+    }
+
+    for (xobj_id, new_dict, encoded) in updates {
+        let new_stream = make_compressed_stream(new_dict, &encoded)?;
+        doc.objects.insert(xobj_id, Object::Stream(new_stream));
+    }
+
+    Ok(())
+}
+
 /// 10. lingjiaoxiao_pdf_sanitize(pdf, opts) -> bytea
 pub fn pdf_sanitize(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
     let mut doc = load_pdf(pdf)?;
     let (keep_title, remove_annotations, remove_metadata) = match opts_json {
-        Value::Object(m) => (
+        Value::Object(m) => {
+            validate_opts_keys(
+                m,
+                &["keep_title", "remove_annotations", "remove_metadata"],
+                &[
+                    ("metadata", "remove_metadata"),
+                    ("annotations", "remove_annotations"),
+                ],
+            )?;
+            (
             m.get("keep_title").and_then(Value::as_bool).unwrap_or(false),
             m.get("remove_annotations")
                 .and_then(Value::as_bool)
@@ -376,7 +573,8 @@ pub fn pdf_sanitize(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
             m.get("remove_metadata")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-        ),
+        )
+        },
         Value::Null => (false, true, true),
         _ => return Err(ParamError::new("opts must be a JSON object")),
     };

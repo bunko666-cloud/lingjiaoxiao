@@ -346,3 +346,19 @@ pub fn make_compressed_stream(mut dict: Dictionary, raw: &[u8]) -> Result<Stream
     dict.set("Length", Object::Integer(compressed.len() as i64));
     Ok(Stream::new(dict, compressed))
 }
+
+/// Returns true only when a PDF `Tm` matrix is genuinely oblique/diagonal
+/// (neither 0°/180° horizontal nor 90°/270° axis-aligned landscape text).
+pub fn is_diagonal_text_matrix(operands: &[Object]) -> bool {
+    if operands.len() < 4 {
+        return false;
+    }
+    let a = obj_as_f64(&operands[0]).unwrap_or(1.0);
+    let b = obj_as_f64(&operands[1]).unwrap_or(0.0);
+    let c = obj_as_f64(&operands[2]).unwrap_or(0.0);
+    let d = obj_as_f64(&operands[3]).unwrap_or(1.0);
+    let scale_x = (a * a + b * b).sqrt().max(1e-9);
+    let scale_y = (c * c + d * d).sqrt().max(1e-9);
+    ((a.abs() / scale_x) > 0.05 && (b.abs() / scale_x) > 0.05)
+        || ((c.abs() / scale_y) > 0.05 && (d.abs() / scale_y) > 0.05)
+}

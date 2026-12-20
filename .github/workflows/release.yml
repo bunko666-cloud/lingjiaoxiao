@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to attach binaries to (e.g. v0.1.1)'
+        description: 'Release tag to attach binaries to (e.g. v0.2.0)'
         required: false
-        default: 'v0.1.1'
+        default: 'v0.2.0'
         type: string
 
 permissions:
@@ -45,7 +45,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag }}"
             if [ -z "$TAG" ]; then
-              TAG="v0.1.1"
+              TAG="v0.2.0"
             fi
           else
             TAG="${GITHUB_REF_NAME}"
@@ -121,7 +121,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag }}"
             if [ -z "$TAG" ]; then
-              TAG="v0.1.1"
+              TAG="v0.2.0"
             fi
           else
             TAG="${GITHUB_REF_NAME}"

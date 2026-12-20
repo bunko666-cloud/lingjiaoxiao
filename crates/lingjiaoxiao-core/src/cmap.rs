@@ -450,11 +450,9 @@ impl FontDecoder {
 pub type PageFontMap = BTreeMap<String, FontDecoder>;
 
 /// Build a map of font resource name (e.g. "F1", "R7") -> FontDecoder for a page.
-pub fn build_page_font_map(doc: &Document, page_id: ObjectId) -> PageFontMap {
+/// Build a map of font resource name -> FontDecoder from an explicit Resources dictionary.
+pub fn build_resources_font_map(doc: &Document, res: &Dictionary) -> PageFontMap {
     let mut map = PageFontMap::new();
-    let Some(res) = page_resources(doc, page_id) else {
-        return map;
-    };
     let Some(font_dict) = res.get(b"Font").ok().and_then(|o| deref_dict(doc, o)) else {
         return map;
     };
@@ -468,6 +466,14 @@ pub fn build_page_font_map(doc: &Document, page_id: ObjectId) -> PageFontMap {
     }
 
     map
+}
+
+/// Build a map of font resource name (e.g. "F1", "R7") -> FontDecoder for a page.
+pub fn build_page_font_map(doc: &Document, page_id: ObjectId) -> PageFontMap {
+    let Some(res) = page_resources(doc, page_id) else {
+        return PageFontMap::new();
+    };
+    build_resources_font_map(doc, res)
 }
 
 fn build_font_decoder(doc: &Document, fdict: &Dictionary) -> FontDecoder {

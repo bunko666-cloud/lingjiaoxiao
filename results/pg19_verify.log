@@ -1,40 +1,12 @@
 BEGIN
 SET
 SET
-psql:/workspace/2026/12/20/lingjiaoxiao/tests/verify.sql:8: NOTICE:  extension "baseniao" already exists, skipping
-CREATE EXTENSION
-psql:/workspace/2026/12/20/lingjiaoxiao/tests/verify.sql:9: NOTICE:  extension "lingjiaoxiao" already exists, skipping
-CREATE EXTENSION
-psql:/workspace/2026/12/20/lingjiaoxiao/tests/verify.sql:294: NOTICE:  ALL 8 CORE VERIFICATION GROUPS PASSED
+psql:/workspace/2026/12/20/lingjiaoxiao/repo/tests/verify.sql:24: NOTICE:  AUDIT PASS: 24/24 lingjiaoxiao functions IMMUTABLE + PARALLEL SAFE
 DO
-CREATE TABLE
-INSERT 0 1
-psql:/workspace/2026/12/20/lingjiaoxiao/tests/verify.sql:319: NOTICE:  08 GENERATED ALWAYS AS STORED PASSED (pages=1, chars=104)
+psql:/workspace/2026/12/20/lingjiaoxiao/repo/tests/verify.sql:43: NOTICE:  STRICT OPTS PASS (SQLSTATE 22023): lingjiaoxiao: unknown option 'patterns' (did you mean 'watermark_patterns'?); valid options: strip_marked_content, strip_ocg, strip_low_alpha, strip_diagonal_text, strip_repeated_xobjects, watermark_patterns
 DO
-psql:/workspace/2026/12/20/lingjiaoxiao/tests/verify.sql:324: NOTICE:  table "pdf_batch" does not exist, skipping
-DROP TABLE
-SELECT 1000
-SET
-SET
-SET
-SET
-                                           QUERY PLAN                                            
--------------------------------------------------------------------------------------------------
- Finalize Aggregate (actual time=31.126..33.151 rows=1.00 loops=1)
-   Buffers: shared hit=192
-   ->  Gather (actual time=31.116..33.145 rows=5.00 loops=1)
-         Workers Planned: 4
-         Workers Launched: 4
-         Buffers: shared hit=192
-         ->  Partial Aggregate (actual time=25.942..25.943 rows=1.00 loops=5)
-               Buffers: shared hit=192
-               ->  Parallel Seq Scan on pdf_batch (actual time=0.005..0.140 rows=200.00 loops=5)
-                     Buffers: shared hit=192
- Planning:
-   Buffers: shared hit=11 read=1
- Planning Time: 0.079 ms
- Execution Time: 33.183 ms
-(14 rows)
-
-DROP TABLE
+psql:/workspace/2026/12/20/lingjiaoxiao/repo/tests/verify.sql:78: NOTICE:  PDF 16/16 PASS: inspect, fonts, scan, detect, extract, clean, kv, strip, sanitize, slice, merge, from_text, from_table, compose, stamp
+DO
+psql:/workspace/2026/12/20/lingjiaoxiao/repo/tests/verify.sql:146: NOTICE:  EXCEL/CSV 8/8 PASS: inspect, read_sheet, to_csv, csv_clean(big5), from_json, compose(+2 baseniao PNGs, 113635 bytes), merge(2 sheets), diff(C3)
+DO
 COMMIT

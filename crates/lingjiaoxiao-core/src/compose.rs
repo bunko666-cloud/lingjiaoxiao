@@ -6,7 +6,7 @@ use std::io::Cursor;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
 
-use crate::error::{ParamError, Result};
+use crate::error::{validate_opts_keys, ParamError, Result};
 use crate::pdf_util::{
     deref_dict, flate_compress, load_pdf, make_compressed_stream, page_media_box,
     pdf_literal_string, resolve_inherited, save_deterministic, sha256_hex,
@@ -857,7 +857,22 @@ fn json_cell_to_string(v: &Value) -> String {
 /// 13. lingjiaoxiao_pdf_from_text(title, body, opts) -> bytea
 pub fn pdf_from_text(title: &str, body: &str, opts_json: &Value) -> Result<Vec<u8>> {
     let obj = match opts_json {
-        Value::Object(m) => Some(m),
+        Value::Object(m) => {
+            validate_opts_keys(
+                m,
+                &[
+                    "page_size",
+                    "landscape",
+                    "font_size",
+                    "subtitle",
+                    "footer",
+                    "page_numbers",
+                    "accent_color",
+                ],
+                &[("color", "accent_color")],
+            )?;
+            Some(m)
+        }
         Value::Null => None,
         _ => return Err(ParamError::new("opts must be a JSON object")),
     };
@@ -932,7 +947,21 @@ pub fn pdf_from_table(
     }
 
     let obj = match opts_json {
-        Value::Object(m) => Some(m),
+        Value::Object(m) => {
+            validate_opts_keys(
+                m,
+                &[
+                    "page_size",
+                    "landscape",
+                    "subtitle",
+                    "footer",
+                    "caption",
+                    "accent_color",
+                ],
+                &[("color", "accent_color")],
+            )?;
+            Some(m)
+        }
         Value::Null => None,
         _ => return Err(ParamError::new("opts must be a JSON object")),
     };
@@ -1116,7 +1145,24 @@ pub fn pdf_stamp(pdf: &[u8], label: &str, opts_json: &Value) -> Result<Vec<u8>> 
     }
     let mut doc = load_pdf(pdf)?;
     let obj = match opts_json {
-        Value::Object(m) => Some(m),
+        Value::Object(m) => {
+            validate_opts_keys(
+                m,
+                &[
+                    "position",
+                    "opacity",
+                    "font_size",
+                    "color",
+                    "include_sha256",
+                    "include_page_numbers",
+                ],
+                &[
+                    ("sha256", "include_sha256"),
+                    ("page_numbers", "include_page_numbers"),
+                ],
+            )?;
+            Some(m)
+        }
         Value::Null => None,
         _ => return Err(ParamError::new("opts must be a JSON object")),
     };

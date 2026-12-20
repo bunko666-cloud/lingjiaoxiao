@@ -1,4 +1,4 @@
-//! 領角鴞 (lingjiaoxiao) 0.1.1 — Standalone Pure-Rust PDF CLI.
+//! 領角鴞 (lingjiaoxiao) 0.2.0 — Standalone Pure-Rust PDF & Excel/CSV CLI.
 //!
 //! Shares 100% identical core logic (`lingjiaoxiao-core`) with the PostgreSQL 19
 //! `lingjiaoxiao` pgrx extension, with zero C/FFI or PostgreSQL runtime dependencies.
@@ -13,9 +13,10 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use lingjiaoxiao_core::{
-    pdf_clean_text, pdf_compose, pdf_detect_watermarks, pdf_extract_kv, pdf_extract_pages,
-    pdf_extract_text, pdf_fonts, pdf_from_table, pdf_from_text, pdf_inspect, pdf_merge,
-    pdf_sanitize, pdf_scan_pages, pdf_slice, pdf_stamp, pdf_strip_watermarks, LingjiaoxiaoError,
+    csv_clean, pdf_clean_text, pdf_compose, pdf_detect_watermarks, pdf_extract_kv,
+    pdf_extract_pages, pdf_extract_text, pdf_fonts, pdf_from_table, pdf_from_text, pdf_inspect,
+    pdf_merge, pdf_sanitize, pdf_scan_pages, pdf_slice, pdf_stamp, pdf_strip_watermarks,
+    xlsx_diff, xlsx_from_json, xlsx_inspect, xlsx_read_sheet, xlsx_to_csv, LingjiaoxiaoError,
 };
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -24,7 +25,7 @@ use serde_json::{json, Map, Value};
 #[command(
     name = "lingjiaoxiao",
     version,
-    about = "領角鴞 (lingjiaoxiao) — Pure-Rust PDF inspection, extraction, watermark stripping, sanitization, composition & batch CLI",
+    about = "領角鴞 (lingjiaoxiao) — Pure-Rust PDF & Excel/CSV inspection, cleaning, watermark stripping, composition & batch CLI",
     propagate_version = true
 )]
 struct Cli {
@@ -146,6 +147,9 @@ enum Commands {
         /// Output PDF path (default '-' for stdout)
         #[arg(short, long, default_value = "-")]
         output: String,
+        /// Case-insensitive text pattern to strip (repeatable, merges with --opts.watermark_patterns)
+        #[arg(short = 'p', long = "pattern")]
+        patterns: Vec<String>,
         /// JSON options object
         #[arg(long, default_value = "{}")]
         opts: String,
@@ -266,12 +270,101 @@ enum Commands {
         output: String,
     },
 
-    /// Process a directory of PDFs in parallel with hierarchy preservation and JSON reporting
+    /// Inspect an Excel (.xlsx) workbook's sheets, dimensions, cell counts & SHA-256
+    XlsxInspect {
+        /// Input .xlsx path (or '-' for stdin)
+        input: String,
+        /// Output path (default '-' for stdout)
+        #[arg(short, long, default_value = "-")]
+        output: String,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+
+    /// Read a worksheet from an Excel (.xlsx) workbook as structured JSON
+    XlsxRead {
+        /// Input .xlsx path (or '-' for stdin)
+        input: String,
+        /// Target sheet name (defaults to first sheet)
+        #[arg(long)]
+        sheet: Option<String>,
+        /// JSON options object (has_header, max_rows, trim)
+        #[arg(long, default_value = "{}")]
+        opts: String,
+        /// Output path (default '-' for stdout)
+        #[arg(short, long, default_value = "-")]
+        output: String,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+
+    /// Export an Excel (.xlsx) worksheet to RFC 4180 UTF-8 CSV
+    XlsxToCsv {
+        /// Input .xlsx path (or '-' for stdin)
+        input: String,
+        /// Target sheet name (defaults to first sheet)
+        #[arg(long)]
+        sheet: Option<String>,
+        /// JSON options object (delimiter, include_bom)
+        #[arg(long, default_value = "{}")]
+        opts: String,
+        /// Output CSV path (default '-' for stdout)
+        #[arg(short, long, default_value = "-")]
+        output: String,
+    },
+
+    /// Auto-detect encoding (Big5/UTF-8 BOM/UTF-16/Latin-1) & clean a CSV into UTF-8 JSON/CSV
+    CsvClean {
+        /// Input CSV path (or '-' for stdin)
+        input: String,
+        /// JSON options object (encoding, delimiter, has_header, trim, max_rows)
+        #[arg(long, default_value = "{}")]
+        opts: String,
+        /// Output path (default '-' for stdout)
+        #[arg(short, long, default_value = "-")]
+        output: String,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+
+    /// Generate a styled Excel (.xlsx) workbook from a JSON array of rows
+    XlsxFromJson {
+        /// Input JSON file path (or '-' for stdin)
+        input: String,
+        /// JSON options object (sheet_name, title, header_color, freeze_header, auto_filter, columns)
+        #[arg(long, default_value = "{}")]
+        opts: String,
+        /// Output .xlsx path (default '-' for stdout)
+        #[arg(short, long, default_value = "-")]
+        output: String,
+    },
+
+    /// Diff two Excel (.xlsx) workbooks at cell level with A1 coordinates
+    XlsxDiff {
+        /// First .xlsx file path
+        file_a: String,
+        /// Second .xlsx file path
+        file_b: String,
+        /// Optional sheet name to compare (defaults to all sheets)
+        #[arg(long)]
+        sheet: Option<String>,
+        /// Output path (default '-' for stdout)
+        #[arg(short, long, default_value = "-")]
+        output: String,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+
+    /// Process a directory of PDF, Excel (.xlsx), or CSV files in parallel with JSON reporting
     Batch {
-        /// Action to execute on each PDF
+        /// Action to execute on each file
         #[arg(value_enum)]
         action: BatchAction,
-        /// Input directory containing PDFs
+        /// Input directory containing files
         input_dir: PathBuf,
         /// Recursively scan subdirectories for *.pdf (case-insensitive)
         #[arg(short, long)]
@@ -291,6 +384,9 @@ enum Commands {
         /// Write structured JSON summary report to this file
         #[arg(long)]
         report_json: Option<PathBuf>,
+        /// Case-insensitive text pattern to strip for strip-watermarks (repeatable)
+        #[arg(short = 'p', long = "pattern")]
+        patterns: Vec<String>,
         /// JSON options object passed to the action
         #[arg(long, default_value = "{}")]
         opts: String,
@@ -321,13 +417,27 @@ enum BatchAction {
     StripWatermarks,
     Sanitize,
     Stamp,
+    XlsxInspect,
+    XlsxToCsv,
+    CsvClean,
 }
 
 impl BatchAction {
+    fn input_extension(self) -> &'static str {
+        match self {
+            BatchAction::XlsxInspect | BatchAction::XlsxToCsv => "xlsx",
+            BatchAction::CsvClean => "csv",
+            _ => "pdf",
+        }
+    }
+
     fn output_extension(self) -> &'static str {
         match self {
-            BatchAction::Inspect | BatchAction::DetectWatermarks => "json",
+            BatchAction::Inspect
+            | BatchAction::DetectWatermarks
+            | BatchAction::XlsxInspect => "json",
             BatchAction::ExtractText => "txt",
+            BatchAction::XlsxToCsv | BatchAction::CsvClean => "csv",
             BatchAction::StripWatermarks | BatchAction::Sanitize | BatchAction::Stamp => "pdf",
         }
     }
@@ -335,7 +445,11 @@ impl BatchAction {
     fn requires_output_dir(self) -> bool {
         matches!(
             self,
-            BatchAction::StripWatermarks | BatchAction::Sanitize | BatchAction::Stamp
+            BatchAction::StripWatermarks
+                | BatchAction::Sanitize
+                | BatchAction::Stamp
+                | BatchAction::XlsxToCsv
+                | BatchAction::CsvClean
         )
     }
 }
@@ -459,17 +573,45 @@ fn map_core_err(e: LingjiaoxiaoError) -> String {
     format!("lingjiaoxiao: {e}")
 }
 
-fn collect_pdf_files(dir: &Path, recursive: bool) -> CliResult<Vec<PathBuf>> {
+fn merge_patterns_into_opts(opts: Value, patterns: &[String]) -> CliResult<Value> {
+    if patterns.is_empty() {
+        return Ok(opts);
+    }
+    let mut map = match opts {
+        Value::Object(m) => m,
+        Value::Null => Map::new(),
+        _ => return Err("--opts must be a JSON object".to_string()),
+    };
+    let mut merged: Vec<Value> = match map.remove("watermark_patterns") {
+        Some(Value::Array(arr)) => arr,
+        Some(_) => return Err("watermark_patterns in --opts must be a JSON array".to_string()),
+        None => Vec::new(),
+    };
+    for p in patterns {
+        if !p.is_empty() {
+            merged.push(Value::String(p.clone()));
+        }
+    }
+    map.insert("watermark_patterns".to_string(), Value::Array(merged));
+    Ok(Value::Object(map))
+}
+
+fn collect_files_by_ext(dir: &Path, recursive: bool, target_ext: &str) -> CliResult<Vec<PathBuf>> {
     if !dir.is_dir() {
         return Err(format!("input directory '{}' does not exist or is not a directory", dir.display()));
     }
     let mut out = Vec::new();
-    collect_pdf_files_inner(dir, recursive, &mut out)?;
+    collect_files_by_ext_inner(dir, recursive, target_ext, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn collect_pdf_files_inner(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> CliResult<()> {
+fn collect_files_by_ext_inner(
+    dir: &Path,
+    recursive: bool,
+    target_ext: &str,
+    out: &mut Vec<PathBuf>,
+) -> CliResult<()> {
     let entries =
         fs::read_dir(dir).map_err(|e| format!("failed to read directory '{}': {e}", dir.display()))?;
     for entry in entries {
@@ -477,11 +619,11 @@ fn collect_pdf_files_inner(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) 
         let path = entry.path();
         if path.is_dir() {
             if recursive {
-                collect_pdf_files_inner(&path, recursive, out)?;
+                collect_files_by_ext_inner(&path, recursive, target_ext, out)?;
             }
         } else if path.is_file() {
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                if ext.eq_ignore_ascii_case("pdf") {
+                if ext.eq_ignore_ascii_case(target_ext) {
                     out.push(path);
                 }
             }
@@ -519,7 +661,7 @@ fn run_batch(
             .map_err(|e| format!("failed to create output directory '{}': {e}", od.display()))?;
     }
 
-    let files = collect_pdf_files(input_dir, recursive)?;
+    let files = collect_files_by_ext(input_dir, recursive, action.input_extension())?;
     let total = files.len();
     let default_jobs = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -726,6 +868,49 @@ fn process_batch_item(
                 .map_err(|e| format!("failed to write '{}': {e}", op.display()))?;
             Ok((bytes_in, Some(out_bytes.len()), None))
         }
+        BatchAction::XlsxInspect => {
+            let val = xlsx_inspect(&bytes).map_err(map_core_err)?;
+            let mut bytes_out = None;
+            if let Some(op) = output_path {
+                ensure_parent(op)?;
+                let mut s = serde_json::to_string_pretty(&val)
+                    .map_err(|e| format!("JSON serialization failed: {e}"))?;
+                s.push('\n');
+                bytes_out = Some(s.len());
+                fs::write(op, s.as_bytes())
+                    .map_err(|e| format!("failed to write '{}': {e}", op.display()))?;
+            }
+            let summary = json!({
+                "sheet_count": val.get("sheet_count"),
+                "total_cells": val.get("total_cells"),
+            });
+            Ok((bytes_in, bytes_out, Some(summary)))
+        }
+        BatchAction::XlsxToCsv => {
+            let csv = xlsx_to_csv(&bytes, None, opts).map_err(map_core_err)?;
+            let op = output_path.ok_or_else(|| "--output-dir is required".to_string())?;
+            ensure_parent(op)?;
+            fs::write(op, csv.as_bytes())
+                .map_err(|e| format!("failed to write '{}': {e}", op.display()))?;
+            Ok((bytes_in, Some(csv.len()), None))
+        }
+        BatchAction::CsvClean => {
+            let val = csv_clean(&bytes, opts).map_err(map_core_err)?;
+            let clean_csv = val
+                .get("clean_csv")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let op = output_path.ok_or_else(|| "--output-dir is required".to_string())?;
+            ensure_parent(op)?;
+            fs::write(op, clean_csv.as_bytes())
+                .map_err(|e| format!("failed to write '{}': {e}", op.display()))?;
+            let summary = json!({
+                "detected_encoding": val.get("detected_encoding"),
+                "had_bom": val.get("had_bom"),
+                "row_count": val.get("row_count"),
+            });
+            Ok((bytes_in, Some(clean_csv.len()), Some(summary)))
+        }
     }
 }
 
@@ -825,10 +1010,11 @@ fn run(cli: Cli) -> CliResult<bool> {
         Commands::StripWatermarks {
             input,
             output,
+            patterns,
             opts,
         } => {
             let bytes = read_input_bytes(&input)?;
-            let opts_val = parse_opts(&opts)?;
+            let opts_val = merge_patterns_into_opts(parse_opts(&opts)?, &patterns)?;
             let out_bytes = pdf_strip_watermarks(&bytes, &opts_val).map_err(map_core_err)?;
             write_output_bytes(&output, &out_bytes)?;
             Ok(true)
@@ -951,6 +1137,79 @@ fn run(cli: Cli) -> CliResult<bool> {
             write_output_bytes(&output, &out_bytes)?;
             Ok(true)
         }
+        Commands::XlsxInspect {
+            input,
+            output,
+            pretty,
+        } => {
+            let bytes = read_input_bytes(&input)?;
+            let val = xlsx_inspect(&bytes).map_err(map_core_err)?;
+            write_json_output(&output, &val, pretty)?;
+            Ok(true)
+        }
+        Commands::XlsxRead {
+            input,
+            sheet,
+            opts,
+            output,
+            pretty,
+        } => {
+            let bytes = read_input_bytes(&input)?;
+            let opts_val = parse_opts(&opts)?;
+            let val = xlsx_read_sheet(&bytes, sheet.as_deref(), &opts_val).map_err(map_core_err)?;
+            write_json_output(&output, &val, pretty)?;
+            Ok(true)
+        }
+        Commands::XlsxToCsv {
+            input,
+            sheet,
+            opts,
+            output,
+        } => {
+            let bytes = read_input_bytes(&input)?;
+            let opts_val = parse_opts(&opts)?;
+            let csv = xlsx_to_csv(&bytes, sheet.as_deref(), &opts_val).map_err(map_core_err)?;
+            write_output_bytes(&output, csv.as_bytes())?;
+            Ok(true)
+        }
+        Commands::CsvClean {
+            input,
+            opts,
+            output,
+            pretty,
+        } => {
+            let bytes = read_input_bytes(&input)?;
+            let opts_val = parse_opts(&opts)?;
+            let val = csv_clean(&bytes, &opts_val).map_err(map_core_err)?;
+            write_json_output(&output, &val, pretty)?;
+            Ok(true)
+        }
+        Commands::XlsxFromJson {
+            input,
+            opts,
+            output,
+        } => {
+            let raw = read_input_string(&input)?;
+            let rows_val: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("invalid JSON input: {e}"))?;
+            let opts_val = parse_opts(&opts)?;
+            let out_bytes = xlsx_from_json(&rows_val, &opts_val).map_err(map_core_err)?;
+            write_output_bytes(&output, &out_bytes)?;
+            Ok(true)
+        }
+        Commands::XlsxDiff {
+            file_a,
+            file_b,
+            sheet,
+            output,
+            pretty,
+        } => {
+            let bytes_a = read_input_bytes(&file_a)?;
+            let bytes_b = read_input_bytes(&file_b)?;
+            let val = xlsx_diff(&bytes_a, &bytes_b, sheet.as_deref()).map_err(map_core_err)?;
+            write_json_output(&output, &val, pretty)?;
+            Ok(true)
+        }
         Commands::Batch {
             action,
             input_dir,
@@ -960,6 +1219,7 @@ fn run(cli: Cli) -> CliResult<bool> {
             continue_on_error: _,
             fail_fast,
             report_json,
+            patterns,
             opts,
             label,
             position,
@@ -968,6 +1228,11 @@ fn run(cli: Cli) -> CliResult<bool> {
             pretty,
         } => {
             let base_opts = parse_opts(&opts)?;
+            let base_opts = if action == BatchAction::StripWatermarks {
+                merge_patterns_into_opts(base_opts, &patterns)?
+            } else {
+                base_opts
+            };
             let final_opts = if action == BatchAction::Stamp {
                 merge_stamp_opts(
                     base_opts,
@@ -1217,5 +1482,49 @@ mod tests {
         assert!(txt.contains("SHA256:"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_cli_v020_patterns_and_excel_subcommands() {
+        let _ = Cli::try_parse_from([
+            "lingjiaoxiao",
+            "strip-watermarks",
+            "a.pdf",
+            "-p",
+            "footer one",
+            "--pattern",
+            "footer two",
+            "-o",
+            "clean.pdf",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from([
+            "lingjiaoxiao",
+            "batch",
+            "strip-watermarks",
+            "./in",
+            "-r",
+            "-o",
+            "./out",
+            "-p",
+            "confidential",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "xlsx-inspect", "a.xlsx", "--pretty"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "xlsx-read", "a.xlsx", "--sheet", "S1"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "xlsx-to-csv", "a.xlsx", "-o", "a.csv"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "csv-clean", "raw.csv", "--pretty"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "xlsx-from-json", "rows.json", "-o", "out.xlsx"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "xlsx-diff", "a.xlsx", "b.xlsx", "--pretty"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "batch", "xlsx-inspect", "./in"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "batch", "xlsx-to-csv", "./in", "-o", "./out"]).unwrap();
+        let _ = Cli::try_parse_from(["lingjiaoxiao", "batch", "csv-clean", "./in", "-o", "./out"]).unwrap();
+
+        let merged = merge_patterns_into_opts(
+            json!({"watermark_patterns": ["alpha"]}),
+            &["beta".to_string(), "gamma".to_string()],
+        )
+        .unwrap();
+        assert_eq!(merged["watermark_patterns"], json!(["alpha", "beta", "gamma"]));
     }
 }

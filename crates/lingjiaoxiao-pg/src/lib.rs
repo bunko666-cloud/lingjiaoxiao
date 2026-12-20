@@ -1,12 +1,12 @@
-//! 領角鴞 (lingjiaoxiao) 0.1.1 — PostgreSQL 19 pgrx Extension Wrapper.
+//! 領角鴞 (lingjiaoxiao) 0.2.0 — PostgreSQL 19 pgrx Extension Wrapper.
 //!
-//! Thin `#[pg_extern(immutable, parallel_safe)]` wrapper delegating 100% of PDF logic
-//! to `lingjiaoxiao-core` and mapping `LingjiaoxiaoError` to SQLSTATE 22023.
+//! Thin \`#[pg_extern(immutable, parallel_safe)]\` wrapper delegating 100% of PDF & Excel/CSV
+//! logic to \`lingjiaoxiao-core\` and mapping \`LingjiaoxiaoError\` to SQLSTATE 22023.
 
 use lingjiaoxiao_core::{
     compose,
     error::{LingjiaoxiaoError, Result},
-    extract, inspect, modify,
+    excel, extract, inspect, modify,
 };
 use pgrx::prelude::*;
 use pgrx::JsonB;
@@ -163,6 +163,76 @@ fn lingjiaoxiao_pdf_stamp(
     ok(compose::pdf_stamp(&pdf, label, &opts.0))
 }
 
+// =========================================================================
+// Group E: Pure-Rust Excel (.xlsx) & CSV Suite (8)
+// =========================================================================
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_xlsx_inspect(xlsx: Vec<u8>) -> JsonB {
+    JsonB(ok(excel::xlsx_inspect(&xlsx)))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_xlsx_read_sheet(
+    xlsx: Vec<u8>,
+    sheet_name: default!(Option<&str>, "NULL"),
+    opts: default!(JsonB, "'{}'::jsonb"),
+) -> JsonB {
+    JsonB(ok(excel::xlsx_read_sheet(&xlsx, sheet_name, &opts.0)))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_xlsx_to_csv(
+    xlsx: Vec<u8>,
+    sheet_name: default!(Option<&str>, "NULL"),
+    opts: default!(JsonB, "'{}'::jsonb"),
+) -> String {
+    ok(excel::xlsx_to_csv(&xlsx, sheet_name, &opts.0))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_csv_clean(
+    raw: Vec<u8>,
+    opts: default!(JsonB, "'{}'::jsonb"),
+) -> JsonB {
+    JsonB(ok(excel::csv_clean(&raw, &opts.0)))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_xlsx_from_json(
+    rows: JsonB,
+    opts: default!(JsonB, "'{}'::jsonb"),
+) -> Vec<u8> {
+    ok(excel::xlsx_from_json(&rows.0, &opts.0))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_xlsx_compose(
+    spec: JsonB,
+    images: default!(pgrx::Array<'_, &[u8]>, "'{}'::bytea[]"),
+) -> Vec<u8> {
+    let items: Vec<Option<Vec<u8>>> = images.iter().map(|o| o.map(|b| b.to_vec())).collect();
+    ok(excel::xlsx_compose(&spec.0, &items))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_xlsx_merge(
+    workbooks: pgrx::Array<'_, &[u8]>,
+    opts: default!(JsonB, "'{}'::jsonb"),
+) -> Vec<u8> {
+    let items: Vec<Option<Vec<u8>>> = workbooks.iter().map(|o| o.map(|b| b.to_vec())).collect();
+    ok(excel::xlsx_merge(&items, &opts.0))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn lingjiaoxiao_xlsx_diff(
+    xlsx_a: Vec<u8>,
+    xlsx_b: Vec<u8>,
+    sheet_name: default!(Option<&str>, "NULL"),
+) -> JsonB {
+    JsonB(ok(excel::xlsx_diff(&xlsx_a, &xlsx_b, sheet_name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +244,10 @@ mod tests {
             .expect("from_text");
         let info = inspect::pdf_inspect(&pdf).expect("inspect");
         assert_eq!(info["page_count"], 1);
+
+        let xlsx = excel::xlsx_from_json(&json!([{"a": 1, "b": "ok"}]), &json!({}))
+            .expect("xlsx_from_json");
+        let xinfo = excel::xlsx_inspect(&xlsx).expect("xlsx_inspect");
+        assert_eq!(xinfo["sheet_count"], 1);
     }
 }

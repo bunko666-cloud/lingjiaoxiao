@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "lingjiaoxiao (領角鴞) — Standalone Pure-Rust PDF CLI with parallel batch directory processing"
+description = "lingjiaoxiao (領角鴞) — Standalone Pure-Rust PDF & Excel/CSV CLI with parallel batch directory processing"
 
 [[bin]]
 name = "lingjiaoxiao"

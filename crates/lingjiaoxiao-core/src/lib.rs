@@ -13,6 +13,7 @@
 pub mod cmap;
 pub mod compose;
 pub mod error;
+pub mod excel;
 pub mod extract;
 pub mod inspect;
 pub mod modify;
@@ -22,6 +23,10 @@ pub use compose::{pdf_compose, pdf_from_table, pdf_from_text, pdf_stamp};
 pub use error::{LingjiaoxiaoError, ParamError, Result};
 pub use extract::{pdf_clean_text, pdf_extract_kv, pdf_extract_pages, pdf_extract_text};
 pub use inspect::{pdf_detect_watermarks, pdf_fonts, pdf_inspect, pdf_scan_pages};
+pub use excel::{
+    csv_clean, xlsx_compose, xlsx_diff, xlsx_from_json, xlsx_inspect, xlsx_merge, xlsx_read_sheet,
+    xlsx_to_csv,
+};
 pub use modify::{pdf_merge, pdf_sanitize, pdf_slice, pdf_strip_watermarks};
 
 #[cfg(test)]
@@ -501,4 +506,266 @@ endcmap
         );
     }
 
+
+    #[test]
+    fn test_v020_strict_opts_validation_unknown_key() {
+        let pdf = pdf_from_text("Opts Test", "Body text", &json!({})).expect("pdf");
+        let err = pdf_strip_watermarks(&pdf, &json!({"patterns": ["secret"]}))
+            .expect_err("unknown key 'patterns' must error");
+        assert!(
+            err.0.contains("unknown option 'patterns'")
+                && err.0.contains("did you mean 'watermark_patterns'?"),
+            "unexpected error: {}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn test_v020_landscape_90deg_text_preserved_while_45deg_and_low_alpha_stripped() {
+        use lopdf::{dictionary, Document, Object, Stream};
+
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let gs_low_id = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "ca" => 0.15_f32,
+            "CA" => 0.15_f32,
+        });
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "ExtGState" => dictionary! { "GSlow" => gs_low_id },
+        });
+
+        // Synthetic page with:
+        // 1) 90-degree rotated landscape Exhibit table text: Tm [0 1 -1 0 120 100]
+        // 2) 45-degree diagonal watermark: Tm [0.707 0.707 -0.707 0.707 200 300]
+        // 3) low-alpha horizontal watermark using /GSlow
+        let stream_src = concat!(
+            "BT /F1 12 Tf 0 1 -1 0 120 100 Tm (EXHIBIT 1 REVENUE TABLE 2026) Tj ET
+",
+            "BT /F1 36 Tf 0.707 0.707 -0.707 0.707 200 300 Tm (CONFIDENTIAL DIAGONAL) Tj ET
+",
+            "q /GSlow gs BT /F1 24 Tf 1 0 0 1 100 500 Tm (LOW ALPHA WATERMARK) Tj ET Q
+",
+        );
+        let content_id = doc.add_object(Stream::new(dictionary! {}, stream_src.as_bytes().to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut raw = Vec::new();
+        doc.save_to(&mut raw).expect("save synthetic pdf");
+
+        let stripped = pdf_strip_watermarks(&raw, &json!({})).expect("strip");
+        let text = pdf_extract_text(&stripped, &json!({"strip_watermarks": false})).expect("extract");
+        assert!(
+            text.contains("EXHIBIT 1 REVENUE TABLE 2026"),
+            "90-deg landscape table text must be preserved, got: {text:?}"
+        );
+        assert!(
+            !text.contains("CONFIDENTIAL DIAGONAL"),
+            "45-deg diagonal watermark must be stripped, got: {text:?}"
+        );
+        assert!(
+            !text.contains("LOW ALPHA WATERMARK"),
+            "low-alpha watermark must be stripped, got: {text:?}"
+        );
+    }
+
+    #[test]
+    fn test_v020_form_xobject_pattern_stripping() {
+        use lopdf::{dictionary, Document, Object, Stream};
+
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+
+        let wm_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 400.into(), 50.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            },
+            b"BT /F1 9 Tf 1 0 0 1 10 10 Tm (DO NOT DISTRIBUTE FOOTER) Tj ET
+".to_vec(),
+        ));
+        let keep_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 400.into(), 50.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            },
+            b"BT /F1 10 Tf 1 0 0 1 10 10 Tm (OFFICIAL LAB SEAL) Tj ET
+".to_vec(),
+        ));
+
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => dictionary! {
+                "FmWm" => wm_form_id,
+                "FmKeep" => keep_form_id,
+            },
+        });
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 1 0 0 1 50 700 Tm (MAIN BODY CONTENT) Tj ET
+/FmWm Do
+/FmKeep Do
+".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut raw = Vec::new();
+        doc.save_to(&mut raw).expect("save");
+
+        let stripped = pdf_strip_watermarks(
+            &raw,
+            &json!({"watermark_patterns": ["do not distribute"]}),
+        )
+        .expect("strip");
+
+        let reloaded = Document::load_mem(&stripped).expect("reload");
+        let mut saw_wm = false;
+        let mut saw_keep = false;
+        for obj in reloaded.objects.values() {
+            if let Object::Stream(st) = obj {
+                let bytes = st.decompressed_content().unwrap_or_else(|_| st.content.clone());
+                let s = String::from_utf8_lossy(&bytes);
+                if s.contains("DO NOT DISTRIBUTE FOOTER") {
+                    saw_wm = true;
+                }
+                if s.contains("OFFICIAL LAB SEAL") {
+                    saw_keep = true;
+                }
+            }
+        }
+        assert!(!saw_wm, "matching Form XObject BT block must be stripped");
+        assert!(saw_keep, "non-matching Form XObject must be preserved");
+    }
+
+    #[test]
+    fn test_v020_excel_and_csv_suite() {
+        // 1. xlsx_from_json + inspect + read_sheet + to_csv
+        let rows = json!([
+            {"station": "台北站", "temp_c": 24.5, "ok": true},
+            {"station": "台中站", "temp_c": 26.0, "ok": true},
+            {"station": "高雄站", "temp_c": 28.5, "ok": false}
+        ]);
+        let xlsx1 = xlsx_from_json(&rows, &json!({"sheet_name": "Stations", "title": "監測報表"}))
+            .expect("from_json");
+        let xlsx1_dup = xlsx_from_json(&rows, &json!({"sheet_name": "Stations", "title": "監測報表"}))
+            .expect("from_json dup");
+        assert_eq!(xlsx1, xlsx1_dup, "xlsx_from_json must be deterministic");
+
+        let info = xlsx_inspect(&xlsx1).expect("inspect");
+        assert_eq!(info["sheet_count"], 1);
+        assert_eq!(info["sheet_names"][0], "Stations");
+
+        let csv = xlsx_to_csv(&xlsx1, None, &json!({})).expect("to_csv");
+        assert!(csv.contains("台北站") && csv.contains("24.5"));
+
+        // 2. csv_clean with Big5 bytes
+        let (big5_bytes, _, _) = encoding_rs::BIG5.encode("站點,溫度,狀態
+台北站,24.5,正常
+台中站,26.0,正常
+");
+        let cleaned = csv_clean(&big5_bytes, &json!({})).expect("csv_clean big5");
+        assert_eq!(cleaned["detected_encoding"], "big5");
+        assert_eq!(cleaned["row_count"], 2);
+        assert_eq!(cleaned["rows"][0]["站點"], "台北站");
+
+        // 3. xlsx_compose with embedded PNG
+        let png_1x1 = {
+            let mut buf = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut buf, 2, 2);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc.write_header().expect("png hdr");
+                writer.write_image_data(&[15, 118, 110, 255].repeat(4)).expect("png data");
+            }
+            buf
+        };
+        let composed = xlsx_compose(
+            &json!({
+                "title": "Monthly Summary",
+                "sheets": [{
+                    "name": "KPI",
+                    "title": "2026-12 Report",
+                    "kpis": [{"label": "Pass Rate", "value": "99.4%", "delta": "+0.6%"}],
+                    "headers": ["Station", "Score"],
+                    "rows": [["Taipei", 98], ["Taichung", 99]],
+                    "images": [{"image_index": 0, "row": 8, "col": 0}]
+                }]
+            }),
+            &[Some(png_1x1)],
+        )
+        .expect("compose");
+        assert!(composed.len() > 1000);
+
+        // 4. xlsx_merge + xlsx_diff
+        let rows_b = json!([
+            {"station": "台北站", "temp_c": 25.0, "ok": true},
+            {"station": "台中站", "temp_c": 26.0, "ok": true},
+            {"station": "高雄站", "temp_c": 28.5, "ok": false}
+        ]);
+        let xlsx2 = xlsx_from_json(&rows_b, &json!({"sheet_name": "Stations", "title": "監測報表"}))
+            .expect("from_json b");
+        let diff = xlsx_diff(&xlsx1, &xlsx2, None).expect("diff");
+        assert_eq!(diff["identical"], false);
+        assert_eq!(diff["summary"]["changed"], 1);
+        assert_eq!(diff["changes"][0]["cell"], "C3");
+
+        let merged = xlsx_merge(&[Some(xlsx1), Some(xlsx2)], &json!({})).expect("merge");
+        let minfo = xlsx_inspect(&merged).expect("merge inspect");
+        assert_eq!(minfo["sheet_count"], 2);
+        assert_eq!(minfo["sheet_names"], json!(["Stations", "Stations_2"]));
+    }
 }

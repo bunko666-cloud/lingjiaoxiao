@@ -6,10 +6,11 @@ use lopdf::content::Content;
 use lopdf::{Document, Object, ObjectId};
 use serde_json::{json, Value};
 
-use crate::error::{ParamError, Result};
+use crate::error::{validate_opts_keys, ParamError, Result};
 use crate::cmap::{build_page_font_map, extract_text_with_font, sanitize_extracted_text};
 use crate::pdf_util::{
-    dict_get_string, get_page_content_safe, load_pdf, obj_as_f64, page_ext_gstates, strip_nul,
+    dict_get_string, get_page_content_safe, is_diagonal_text_matrix, load_pdf, obj_as_f64,
+    page_ext_gstates, strip_nul,
 };
 
 pub struct ExtractOpts {
@@ -35,6 +36,22 @@ impl ExtractOpts {
             }
             _ => return Err(ParamError::new("opts must be a JSON object")),
         };
+
+        validate_opts_keys(
+            obj,
+            &[
+                "clean_noise",
+                "strip_watermarks",
+                "strip_headers_footers",
+                "normalize_whitespace",
+                "watermark_patterns",
+            ],
+            &[
+                ("patterns", "watermark_patterns"),
+                ("pattern", "watermark_patterns"),
+                ("text_patterns", "watermark_patterns"),
+            ],
+        )?;
 
         let clean_noise = obj
             .get("clean_noise")
@@ -180,10 +197,8 @@ fn extract_page_lines(
                 }
             }
             "Tm" if in_bt && op.operands.len() >= 6 => {
-                let b = obj_as_f64(&op.operands[1]).unwrap_or(0.0);
-                let c = obj_as_f64(&op.operands[2]).unwrap_or(0.0);
                 let y = obj_as_f64(&op.operands[5]).unwrap_or(0.0);
-                if b.abs() > 0.05 || c.abs() > 0.05 {
+                if is_diagonal_text_matrix(&op.operands) {
                     bt_rotated = true;
                 }
                 if let Some(prev_y) = last_y {

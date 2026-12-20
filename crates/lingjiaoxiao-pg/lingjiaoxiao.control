@@ -1,5 +1,5 @@
-comment = 'lingjiaoxiao (領角鴞): Pure-Rust In-Database PDF Inspection, Cleaning, Watermark Removal & Composition'
-default_version = '0.1.1'
+comment = 'lingjiaoxiao (領角鴞): Pure-Rust In-Database PDF & Excel/CSV Inspection, Cleaning, Watermark Removal & Composition'
+default_version = '0.2.0'
 module_pathname = '$libdir/lingjiaoxiao'
 relocatable = false
 superuser = true

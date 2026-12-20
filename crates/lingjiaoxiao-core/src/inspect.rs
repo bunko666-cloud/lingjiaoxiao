@@ -10,8 +10,8 @@ use crate::error::Result;
 use crate::cmap::{build_page_font_map, extract_text_with_font};
 use crate::pdf_util::{
     catalog_ocg_names, deref_dict, deref_obj, dict_get_string, get_info_dict,
-    get_page_content_safe, load_pdf, load_pdf_with_meta, obj_as_f64, page_ext_gstates,
-    page_media_box, page_resources, strip_nul,
+    get_page_content_safe, is_diagonal_text_matrix, load_pdf, load_pdf_with_meta,
+    page_ext_gstates, page_media_box, page_resources, strip_nul,
 };
 
 const DEFAULT_WATERMARK_KEYWORDS: &[&str] = &[
@@ -307,9 +307,7 @@ pub fn detect_watermarks_doc(doc: &Document) -> Value {
                     bt_text.clear();
                 }
                 "Tm" if in_bt && op.operands.len() >= 6 => {
-                    let b = obj_as_f64(&op.operands[1]).unwrap_or(0.0);
-                    let c = obj_as_f64(&op.operands[2]).unwrap_or(0.0);
-                    if b.abs() > 0.05 || c.abs() > 0.05 {
+                    if is_diagonal_text_matrix(&op.operands) {
                         bt_rotated = true;
                     }
                 }

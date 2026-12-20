@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "lingjiaoxiao (領角鴞) — Pure-Rust PDF inspection, text extraction, watermark stripping, sanitization & composition core (zero C/PG dependencies)"
+description = "lingjiaoxiao (領角鴞) — Pure-Rust PDF & Excel/CSV inspection, cleaning, watermark removal & composition core (zero C/PG dependencies)"
 
 [dependencies]
 lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
@@ -13,3 +13,6 @@ flate2 = "1"
 serde_json = "1"
 sha2 = "0.10"
 hex = "0.4"
+calamine = { version = "0.40", default-features = false, features = ["dates"] }
+rust_xlsxwriter = { version = "0.106", default-features = false }
+encoding_rs = "0.8"
