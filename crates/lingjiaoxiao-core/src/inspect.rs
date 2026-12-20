@@ -7,9 +7,11 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 use serde_json::{json, Value};
 
 use crate::error::Result;
+use crate::cmap::{build_page_font_map, extract_text_with_font};
 use crate::pdf_util::{
-    catalog_ocg_names, deref_dict, deref_obj, dict_get_string, extract_text_from_operands,
-    get_info_dict, load_pdf, obj_as_f64, page_ext_gstates, page_media_box, page_resources,
+    catalog_ocg_names, deref_dict, deref_obj, dict_get_string, get_info_dict,
+    get_page_content_safe, load_pdf, load_pdf_with_meta, obj_as_f64, page_ext_gstates,
+    page_media_box, page_resources, strip_nul,
 };
 
 const DEFAULT_WATERMARK_KEYWORDS: &[&str] = &[
@@ -133,12 +135,35 @@ fn analyze_page_scan(doc: &Document, page_id: ObjectId) -> (usize, usize) {
         }
     }
 
-    if let Ok(raw) = doc.get_page_content(page_id) {
+    let raw = get_page_content_safe(doc, page_id);
+    if !raw.is_empty() {
         if let Ok(content) = Content::decode(&raw) {
+            let font_map = build_page_font_map(doc, page_id);
+            let mut font_stack: Vec<Option<String>> = vec![None];
             for op in &content.operations {
                 match op.operator.as_str() {
+                    "q" => {
+                        let top = font_stack.last().cloned().flatten();
+                        font_stack.push(top);
+                    }
+                    "Q" => {
+                        if font_stack.len() > 1 {
+                            font_stack.pop();
+                        }
+                    }
+                    "Tf" => {
+                        if let Some(Object::Name(name)) = op.operands.first() {
+                            if let Some(top) = font_stack.last_mut() {
+                                *top = Some(String::from_utf8_lossy(name).to_string());
+                            }
+                        }
+                    }
                     "Tj" | "TJ" | "'" | "\"" => {
-                        let s = extract_text_from_operands(&op.operator, &op.operands);
+                        let dec = font_stack
+                            .last()
+                            .and_then(|f| f.as_deref())
+                            .and_then(|name| font_map.get(name));
+                        let s = extract_text_with_font(&op.operator, &op.operands, dec);
                         text_chars += s.chars().filter(|c| !c.is_whitespace()).count();
                     }
                     _ => {}
@@ -207,12 +232,15 @@ pub fn detect_watermarks_doc(doc: &Document) -> Value {
             }
         }
 
-        let Ok(raw) = doc.get_page_content(page_id) else {
+        let raw = get_page_content_safe(doc, page_id);
+        if raw.is_empty() {
             continue;
-        };
+        }
         let Ok(content) = Content::decode(&raw) else {
             continue;
         };
+        let font_map = build_page_font_map(doc, page_id);
+        let mut font_stack: Vec<Option<String>> = vec![None];
 
         let mut in_bt = false;
         let mut bt_rotated = false;
@@ -257,6 +285,22 @@ pub fn detect_watermarks_doc(doc: &Document) -> Value {
                         }
                     }
                 }
+                "q" => {
+                    let top = font_stack.last().cloned().flatten();
+                    font_stack.push(top);
+                }
+                "Q" => {
+                    if font_stack.len() > 1 {
+                        font_stack.pop();
+                    }
+                }
+                "Tf" => {
+                    if let Some(Object::Name(name)) = op.operands.first() {
+                        if let Some(top) = font_stack.last_mut() {
+                            *top = Some(String::from_utf8_lossy(name).to_string());
+                        }
+                    }
+                }
                 "BT" => {
                     in_bt = true;
                     bt_rotated = false;
@@ -270,7 +314,11 @@ pub fn detect_watermarks_doc(doc: &Document) -> Value {
                     }
                 }
                 "Tj" | "TJ" | "'" | "\"" if in_bt => {
-                    bt_text.push_str(&extract_text_from_operands(&op.operator, &op.operands));
+                    let dec = font_stack
+                        .last()
+                        .and_then(|f| f.as_deref())
+                        .and_then(|name| font_map.get(name));
+                    bt_text.push_str(&extract_text_with_font(&op.operator, &op.operands, dec));
                 }
                 "ET" if in_bt => {
                     let trimmed = bt_text.trim();
@@ -319,7 +367,7 @@ pub fn detect_watermarks_doc(doc: &Document) -> Value {
 
 /// 1. lingjiaoxiao_pdf_inspect(pdf) -> jsonb
 pub fn pdf_inspect(pdf: &[u8]) -> Result<Value> {
-    let doc = load_pdf(pdf)?;
+    let (doc, was_encrypted) = load_pdf_with_meta(pdf)?;
     let pages = doc.get_pages();
     let page_count = pages.len();
 
@@ -366,10 +414,10 @@ pub fn pdf_inspect(pdf: &[u8]) -> Result<Value> {
         .unwrap_or(false);
 
     Ok(json!({
-        "version": doc.version,
+        "version": strip_nul(doc.version.clone()),
         "page_count": page_count,
         "byte_length": pdf.len(),
-        "encrypted": doc.is_encrypted(),
+        "encrypted": was_encrypted,
         "metadata": {
             "title": meta_field(b"Title"),
             "author": meta_field(b"Author"),

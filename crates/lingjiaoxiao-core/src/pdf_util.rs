@@ -1,17 +1,34 @@
-//! Shared PDF loading, deterministic serialization, resource resolution, and text helpers.
+//! Shared PDF loading (with empty-password auto-decryption), safe content stream reading/writing,
+//! deterministic serialization, resource resolution, and text helpers.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use sha2::{Digest, Sha256};
 
 use crate::error::{ParamError, Result};
 
-/// Strictly validate and load a PDF from bytes.
-pub fn load_pdf(bytes: &[u8]) -> Result<Document> {
+/// Strip NUL (U+0000) characters so PostgreSQL text/jsonb never throws
+/// unsupported Unicode escape sequence \u0000.
+pub fn strip_nul(s: String) -> String {
+    if s.contains('\0') {
+        s.replace('\0', "")
+    } else {
+        s
+    }
+}
+
+/// Strictly validate and load a PDF from bytes, returning (doc, was_encrypted).
+///
+/// If the PDF is encrypted, attempts standard empty-user-password decryption
+/// (used by copy-protected / DRM PDFs). If decryption fails (a real user password
+/// is required), returns SQLSTATE 22023 immediately instead of silently processing
+/// ciphertext as plaintext.
+pub fn load_pdf_with_meta(bytes: &[u8]) -> Result<(Document, bool)> {
     if bytes.is_empty() {
         return Err(ParamError::new("PDF input is empty"));
     }
@@ -21,18 +38,71 @@ pub fn load_pdf(bytes: &[u8]) -> Result<Document> {
             "invalid PDF: missing %PDF- header signature",
         ));
     }
-    Document::load_mem(bytes).map_err(|e| ParamError::new(format!("invalid PDF: {e}")))
+    let mut doc = Document::load_mem(bytes)
+        .map_err(|e| ParamError::new(format!("invalid PDF: {e}")))?;
+
+    let was_encrypted = doc.is_encrypted();
+    if was_encrypted {
+        doc.decrypt("").map_err(|e| {
+            ParamError::new(format!(
+                "PDF is encrypted and requires a user password ({e})"
+            ))
+        })?;
+        // Ensure /Encrypt is removed from trailer so re-serialization outputs a clean decrypted PDF.
+        doc.trailer.remove(b"Encrypt");
+    }
+
+    Ok((doc, was_encrypted))
+}
+
+/// Strictly validate, load, and auto-decrypt (if empty-password encrypted) a PDF from bytes.
+pub fn load_pdf(bytes: &[u8]) -> Result<Document> {
+    load_pdf_with_meta(bytes).map(|(doc, _)| doc)
 }
 
 /// Deterministically compress and serialize a PDF document.
-/// Removes volatile trailer IDs so output is 100% reproducible.
+/// Removes volatile trailer IDs and any residual /Encrypt entry so output is 100% reproducible
+/// and cleanly readable by all PDF viewers.
 pub fn save_deterministic(doc: &mut Document) -> Result<Vec<u8>> {
     doc.trailer.remove(b"ID");
+    doc.trailer.remove(b"Encrypt");
     doc.compress();
     let mut out = Vec::new();
     doc.save_to(&mut out)
         .map_err(|e| ParamError::new(format!("failed to serialize PDF: {e}")))?;
     Ok(out)
+}
+
+/// Safely concatenate all /Contents streams of a page, inserting a newline separator
+/// between consecutive streams so lexical tokens at stream boundaries (e.g., Q + Q)
+/// are never concatenated into invalid operators like QQ.
+pub fn get_page_content_safe(doc: &Document, page_id: ObjectId) -> Vec<u8> {
+    let mut out = Vec::new();
+    let stream_ids = doc.get_page_contents(page_id);
+    for sid in stream_ids {
+        if let Ok(st) = doc.get_object(sid).and_then(Object::as_stream) {
+            let chunk = st
+                .decompressed_content()
+                .unwrap_or_else(|_| st.content.clone());
+            if chunk.is_empty() {
+                continue;
+            }
+            if !out.is_empty() && !matches!(out.last(), Some(b'\n' | b'\r' | b' ' | b'\t')) {
+                out.push(b'\n');
+            }
+            out.extend_from_slice(&chunk);
+        }
+    }
+    out
+}
+
+/// Safely encode a sequence of content stream operations, guaranteeing every operator
+/// is separated by a newline (never concatenating adjacent operators like QQ).
+pub fn encode_operations_safe(operations: &[Operation]) -> Result<Vec<u8>> {
+    let encoded = Content { operations }
+        .encode()
+        .map_err(|e| ParamError::new(format!("failed to encode content stream: {e}")))?;
+    Ok(encoded)
 }
 
 /// Compute lowercase hex SHA-256 of arbitrary bytes.
@@ -109,19 +179,19 @@ pub fn obj_as_f64(obj: &Object) -> Option<f64> {
     }
 }
 
-/// Decode a PDF string object (UTF-16BE with BOM, UTF-8, or WinAnsi/Latin-1) into a Rust String.
+/// Decode a PDF string object (UTF-16BE with BOM, UTF-8, or WinAnsi/Latin-1) into a NUL-free Rust String.
 pub fn decode_pdf_string(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
-        return String::from_utf16_lossy(&units);
+        return strip_nul(String::from_utf16_lossy(&units));
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_string();
+        return strip_nul(s.to_string());
     }
-    bytes.iter().map(|&b| winansi_to_char(b)).collect()
+    strip_nul(bytes.iter().map(|&b| winansi_to_char(b)).collect())
 }
 
 /// Map a Windows-1252 / WinAnsi byte to Unicode char.
@@ -201,41 +271,6 @@ pub fn pdf_literal_string(s: &str) -> String {
     out
 }
 
-/// Extract readable text from a PDF Tj / TJ / ' / " operator operand list.
-pub fn extract_text_from_operands(operator: &str, operands: &[Object]) -> String {
-    match operator {
-        "Tj" | "'" => {
-            if let Some(Object::String(bytes, _)) = operands.first() {
-                decode_pdf_string(bytes)
-            } else {
-                String::new()
-            }
-        }
-        "\"" => {
-            if let Some(Object::String(bytes, _)) = operands.get(2) {
-                decode_pdf_string(bytes)
-            } else {
-                String::new()
-            }
-        }
-        "TJ" => {
-            let mut buf = String::new();
-            if let Some(Object::Array(items)) = operands.first() {
-                for item in items {
-                    match item {
-                        Object::String(bytes, _) => buf.push_str(&decode_pdf_string(bytes)),
-                        Object::Integer(n) if *n < -180 => buf.push(' '),
-                        Object::Real(n) if *n < -180.0 => buf.push(' '),
-                        _ => {}
-                    }
-                }
-            }
-            buf
-        }
-        _ => String::new(),
-    }
-}
-
 /// Get the /Info metadata dictionary of a document, if present.
 pub fn get_info_dict(doc: &Document) -> Option<&Dictionary> {
     doc.trailer
@@ -244,12 +279,12 @@ pub fn get_info_dict(doc: &Document) -> Option<&Dictionary> {
         .and_then(|o| deref_dict(doc, o))
 }
 
-/// Extract a string entry from a Dictionary.
+/// Extract a NUL-free string entry from a Dictionary.
 pub fn dict_get_string(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<String> {
     let obj = dict.get(key).ok().and_then(|o| deref_obj(doc, o))?;
     match obj {
         Object::String(bytes, _) => Some(decode_pdf_string(bytes)),
-        Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).to_string()),
+        Object::Name(bytes) => Some(strip_nul(String::from_utf8_lossy(bytes).to_string())),
         _ => None,
     }
 }
@@ -267,7 +302,10 @@ pub fn page_ext_gstates(doc: &Document, page_id: ObjectId) -> BTreeMap<String, (
         if let Some(d) = deref_dict(doc, val) {
             let ca = d.get(b"ca").ok().and_then(obj_as_f64).unwrap_or(1.0);
             let cap_ca = d.get(b"CA").ok().and_then(obj_as_f64).unwrap_or(1.0);
-            map.insert(String::from_utf8_lossy(name).to_string(), (ca, cap_ca));
+            map.insert(
+                strip_nul(String::from_utf8_lossy(name).to_string()),
+                (ca, cap_ca),
+            );
         }
     }
     map

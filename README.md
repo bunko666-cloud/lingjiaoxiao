@@ -1,26 +1,95 @@
-# 領角鴞 lingjiaoxiao (v0.1.0)
+# 領角鴞 lingjiaoxiao (v0.1.1)
 
 <p align="center">
   <img src="assets/logo.jpg" alt="領角鴞 lingjiaoxiao logo" width="240" />
 </p>
 
-**領角鴞（`lingjiaoxiao`，*Otus lettia*）** 是台灣野生動物 PostgreSQL 擴充家族的第 15 號成員：一款專為 PostgreSQL 19 打造的**純 Rust 記憶體內 PDF 解析、文字清洗、浮水印偵測與移除、淨化與原生成頁（含內嵌 PNG 圖表）擴充套件**（`pgrx 0.19.5` + `lopdf` + `png` + `flate2`，零外部 C 函式庫依賴）。
+**領角鴞（`lingjiaoxiao`，*Otus lettia*）** 是台灣野生動物 PostgreSQL 擴充家族的第 15 號成員：一款專為 PostgreSQL 19 與本機命令列打造的**純 Rust PDF 解析、文字清洗、浮水印偵測與移除、淨化與原生成頁（含內嵌 PNG 圖表）共用核心工具組**（`lingjiaoxiao-core` + `lingjiaoxiao` PG 19 `pgrx 0.19.5` 擴充 + 獨立單檔 `lingjiaoxiao` CLI 含多核 `batch` 批次目錄處理，零外部 C 函式庫依賴）。
 
-**lingjiaoxiao (Collared Scops Owl)** is member #15 of the Taiwan Wildlife PostgreSQL Extension family: a **pure-Rust in-database PDF inspection, text extraction & cleaning, watermark detection & object-tree stripping, metadata sanitization, and native PDF composition extension** for PostgreSQL 19.
-
----
-
-## Why Rust-Only (No Portable PL/pgSQL Twin)
-
-Just like member #14 **八色鳥 (`baseniao`)**, `lingjiaoxiao 0.1.0` is intentionally a **Rust-only native extension** with no PL/pgSQL portable twin:
-
-- **Binary PDF object trees & FlateDecode streams**: Parsing cross-reference tables, indirect object graphs, content-stream operators, and zlib-compressed image XObjects belongs in memory-safe native Rust (`lopdf` + `flate2` + `png`), not procedural SQL.
-- **Keep computation next to the data**: Instead of serializing thousands of `bytea` PDF blobs out of PostgreSQL into Python/Node microservices and writing them back, every `lingjiaoxiao` function runs directly inside PostgreSQL memory as a deterministic pure function (`IMMUTABLE STRICT PARALLEL SAFE`).
-- **Seamless pipeline with `baseniao`**: Combine `baseniao` (in-database SVG/PNG charting) and `lingjiaoxiao` (in-database PDF composition) in a single SQL query to produce print-ready, chart-embedded PDF reports directly from relational tables.
+**lingjiaoxiao (Collared Scops Owl)** is member #15 of the Taiwan Wildlife PostgreSQL Extension family: a **pure-Rust shared-core PDF toolkit** powering both a **PostgreSQL 19 `pgrx` extension** and a **standalone `lingjiaoxiao` CLI (with parallel `batch` directory mode)** with 100% bit-identical output.
 
 ---
 
-## 16 Public Functions (`IMMUTABLE STRICT PARALLEL SAFE`)
+## Workspace Architecture (Shared Pure-Rust Core)
+
+| Crate | Binary / Artifact | Dependencies | Role |
+| :--- | :--- | :--- | :--- |
+| `crates/lingjiaoxiao-core` | Rust library | `lopdf`, `png`, `flate2`, `serde_json`, `sha2` (zero `pgrx`, zero C/FFI) | All 16 deterministic pure PDF functions |
+| `crates/lingjiaoxiao-pg` | `lingjiaoxiao.so` | `lingjiaoxiao-core`, `pgrx 0.19.5` | Thin `IMMUTABLE STRICT PARALLEL SAFE` PostgreSQL 19 wrapper (maps errors to SQLSTATE `22023`) |
+| `crates/lingjiaoxiao-cli` | `lingjiaoxiao` CLI | `lingjiaoxiao-core`, `clap 4` | Standalone single-binary CLI with all 16 subcommands, stdin/stdout piping & parallel `batch` directory mode |
+
+---
+
+## What's New in v0.1.1
+
+- **Automatic empty-password decryption**: Real-world publisher PDFs protected with RC4-128 / AES owner-password permissions (empty user password) are decrypted transparently on load; truly user-password-locked PDFs still fail cleanly with SQLSTATE `22023` / CLI error.
+- **`/ToUnicode` CMap & custom `/Encoding` decoding**: Full `beginbfchar` / `beginbfrange` CMap and `/Differences` / MacRoman / WinAnsi glyph decoding for subset-embedded TrueType and Type1 fonts, plus NUL-byte sanitization for PostgreSQL UTF-8 `text` safety.
+- **Multi-stream safe `Q\nQ` serialization**: Safe whitespace separation when concatenating multi-stream page contents and re-encoding filtered operator lists, preventing malformed PDF tokens across Poppler/MuPDF renderers.
+- **Standalone `lingjiaoxiao` CLI + `batch` directory processing**: Run the exact same 16 functions from terminal scripts, CI pipelines, stdin/stdout pipes, or multi-threaded recursive directory batches.
+
+---
+
+## Standalone CLI Installation & Usage
+
+Build and install the standalone binary (no PostgreSQL headers required):
+
+```bash
+cargo install --path crates/lingjiaoxiao-cli
+lingjiaoxiao --version
+```
+
+### Single-File & Pipe Examples
+
+```bash
+# Inspect PDF metadata, encryption status, page counts & watermark suspicion
+lingjiaoxiao inspect report.pdf --pretty
+
+# Pipe via stdin / stdout
+cat report.pdf | lingjiaoxiao inspect -
+
+# Extract cleaned text (auto-decrypts empty-password PDFs & decodes /ToUnicode CMaps)
+lingjiaoxiao extract-text report.pdf -o report.txt
+
+# Strip detected watermarks or sanitize metadata/actions
+lingjiaoxiao strip-watermarks report.pdf -o clean.pdf
+lingjiaoxiao sanitize clean.pdf -o safe.pdf
+
+# Slice pages & merge PDFs
+lingjiaoxiao slice report.pdf --pages 1,2,5 -o excerpt.pdf
+lingjiaoxiao merge part1.pdf part2.pdf -o combined.pdf
+
+# Compose a multi-section report with PNG charts (e.g. from baseniao) and stamp SHA-256 footer
+lingjiaoxiao compose --doc-file spec.json --image chart1.png --image chart2.png -o draft.pdf
+lingjiaoxiao stamp draft.pdf --label "OFFICIAL ARCHIVE" --position footer --include-sha256 --include-page-numbers -o final.pdf
+```
+
+### Parallel `batch` Directory Mode
+
+Supported actions: `inspect`, `detect-watermarks`, `extract-text`, `strip-watermarks`, `sanitize`, `stamp`.
+
+```bash
+# Recursively inspect all PDFs across 4 worker threads and write a structured JSON report
+lingjiaoxiao batch inspect ./incoming --recursive --jobs 4 --report-json ./inspect_report.json
+
+# Strip watermarks across a nested directory tree, preserving relative subfolder layout
+# Corrupt PDFs are recorded under "failed" without aborting valid files (use --fail-fast to abort)
+lingjiaoxiao batch strip-watermarks ./incoming \
+  --recursive \
+  --output-dir ./cleaned \
+  --jobs 4 \
+  --report-json ./strip_report.json
+
+# Extract text to matching .txt files while preserving relative paths
+lingjiaoxiao batch extract-text ./incoming --recursive --output-dir ./texts --jobs 4
+
+# Stamp every PDF in a directory with a footer audit label + SHA-256 digest
+lingjiaoxiao batch stamp ./cleaned --recursive --output-dir ./stamped \
+  --label "ARCHIVED" --position footer --include-sha256 --jobs 4
+```
+
+---
+
+## 16 PostgreSQL Functions (`IMMUTABLE STRICT PARALLEL SAFE`)
 
 All 16 functions are verified in `pg_proc` as `provolatile = 'i'`, `proparallel = 's'`, and `proisstrict = true`, supporting `GENERATED ALWAYS AS (...) STORED`, Expression Indexes, and Parallel Query workers.
 
@@ -64,7 +133,7 @@ All 16 functions are verified in `pg_proc` as `provolatile = 'i'`, `proparallel 
 
 ## Live PostgreSQL 19.0 Visual Showcase
 
-All 4 preview images below were produced directly inside PostgreSQL 19.0 using `baseniao 0.1.0` + `lingjiaoxiao 0.1.0` and rasterized with `pdftoppm`.
+All 4 preview images below were produced directly inside PostgreSQL 19.0 using `baseniao 0.1.0` + `lingjiaoxiao` and rasterized with `pdftoppm`.
 
 ### 1. End-to-End `baseniao` × `lingjiaoxiao` Analytics Report (2 Pages)
 
@@ -112,7 +181,7 @@ SELECT lingjiaoxiao_pdf_stamp(
   lingjiaoxiao_pdf_compose(
     '{
       "title": "PostgreSQL Native Analytics & PDF Pipeline",
-      "subtitle": "baseniao 0.1.0 (Charts) x lingjiaoxiao 0.1.0 (PDF)",
+      "subtitle": "baseniao 0.1.0 (Charts) x lingjiaoxiao 0.1.1 (PDF)",
       "footer": "Generated directly inside PostgreSQL 19.0",
       "sections": [
         {"type":"callout","title":"Executive Summary","text":"Charts rendered from SQL and embedded natively as FlateDecode RGB XObjects."},
@@ -133,11 +202,11 @@ FROM charts;
 
 ---
 
-## Verification Summary (PostgreSQL 19.0)
+## Verification Summary (v0.1.1 — PostgreSQL 19.0 & CLI)
 
-- **Rust unit tests**: 8/8 passed (`cargo test --lib`, 0 warnings).
-- **Catalog contract**: 16/16 functions verified `IMMUTABLE`, `STRICT`, `PARALLEL SAFE` (`results/catalog.txt`).
-- **Functional suite**: 8/8 core verification groups passed (`tests/verify.sql`), including determinism, `STRICT` NULL propagation, SQLSTATE `22023` invalid input guards, and `GENERATED ALWAYS AS (...) STORED`.
+- **Workspace tests**: 15/15 passed (`RUSTFLAGS="-D warnings" cargo test --workspace`: 11 core + 1 PG wrapper + 3 CLI/batch).
+- **CLI vs PG 19.0 bit-identity**: 100% SHA-256 identical across `strip-watermarks`, `sanitize`, `slice`, and exact text match on a 10-page RC4-128 encrypted PDF with diagonal watermarks and custom-encoded subset fonts.
+- **Catalog contract**: 16/16 functions verified `IMMUTABLE`, `STRICT`, `PARALLEL SAFE` (`sql/lingjiaoxiao--0.1.1.sql` & `sql/lingjiaoxiao--0.1.0--0.1.1.sql`).
 - **Parallel Query benchmark (1,000 PDFs — inspect + full text extraction)**:
   - **4/4 Parallel Workers**: **33.183 ms** (`Workers Planned: 4, Workers Launched: 4`, `shared hit=192`)
   - **Single-worker baseline**: **114.994 ms** (~3.47× speedup)

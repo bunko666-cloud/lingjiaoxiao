@@ -16,8 +16,8 @@ env:
   APT_OPTS: -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
 
 jobs:
-  rust-unit-tests:
-    name: Rust unit tests & SQL contract (PG 19 headers)
+  workspace-ci:
+    name: Workspace tests, CLI release build & SQL contract (PG 19 headers)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -58,16 +58,27 @@ jobs:
 
       - name: Verify SQL schema contract (16 IMMUTABLE STRICT PARALLEL SAFE functions)
         run: |
-          fn_count=$(grep -c '^CREATE  FUNCTION "lingjiaoxiao_' sql/lingjiaoxiao--0.1.0.sql)
-          pure_count=$(grep -c '^IMMUTABLE STRICT PARALLEL SAFE$' sql/lingjiaoxiao--0.1.0.sql)
-          echo "SQL functions: $fn_count, pure contracts: $pure_count"
-          test "$fn_count" -eq 16
-          test "$pure_count" -eq 16
+          for sql_file in sql/lingjiaoxiao--0.1.0.sql sql/lingjiaoxiao--0.1.1.sql; do
+            fn_count=$(grep -c '^CREATE  FUNCTION "lingjiaoxiao_' "$sql_file")
+            pure_count=$(grep -c '^IMMUTABLE STRICT PARALLEL SAFE$' "$sql_file")
+            echo "$sql_file -> SQL functions: $fn_count, pure contracts: $pure_count"
+            test "$fn_count" -eq 16
+            test "$pure_count" -eq 16
+          done
+          test -f sql/lingjiaoxiao--0.1.0--0.1.1.sql
 
-      - name: Check metadata and run Rust unit tests (zero warnings)
+      - name: Run full workspace tests (zero warnings)
         env:
           PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/19/bin/pg_config
           RUSTFLAGS: "-D warnings"
         run: |
-          cargo metadata --manifest-path rust/Cargo.toml --format-version 1 > /dev/null
-          cargo test --manifest-path rust/Cargo.toml --lib
+          cargo metadata --format-version 1 > /dev/null
+          cargo test --workspace
+
+      - name: Build standalone lingjiaoxiao CLI (release)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo build --release -p lingjiaoxiao-cli
+          ./target/release/lingjiaoxiao --version
+          ./target/release/lingjiaoxiao batch --help > /dev/null

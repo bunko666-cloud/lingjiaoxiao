@@ -7,9 +7,11 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::Value;
 
 use crate::error::{ParamError, Result};
+use crate::cmap::{build_page_font_map, extract_text_with_font};
 use crate::pdf_util::{
-    deref_dict, dict_get_string, extract_text_from_operands, load_pdf, make_compressed_stream,
-    obj_as_f64, page_ext_gstates, page_resources, resolve_inherited, save_deterministic,
+    deref_dict, dict_get_string, encode_operations_safe, get_page_content_safe, load_pdf,
+    make_compressed_stream, obj_as_f64, page_ext_gstates, page_resources, resolve_inherited,
+    save_deterministic,
 };
 
 struct StripOpts {
@@ -130,15 +132,17 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
             }
         }
 
-        let Ok(raw) = doc.get_page_content(page_id) else {
+        let raw = get_page_content_safe(&doc, page_id);
+        if raw.is_empty() {
             continue;
-        };
+        }
         let Ok(content) = Content::decode(&raw) else {
             continue;
         };
+        let font_map = build_page_font_map(&doc, page_id);
 
         let mut new_ops: Vec<Operation> = Vec::with_capacity(content.operations.len());
-        let mut gs_stack: Vec<bool> = vec![false];
+        let mut gs_stack: Vec<(bool, Option<String>)> = vec![(false, None)];
         let mut mc_skip_depth: usize = 0;
 
         let mut in_bt = false;
@@ -190,8 +194,20 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
                         }
                         bt_ops.push(op);
                     }
+                    "Tf" => {
+                        if let Some(Object::Name(name)) = op.operands.first() {
+                            if let Some(top) = gs_stack.last_mut() {
+                                top.1 = Some(String::from_utf8_lossy(name).to_string());
+                            }
+                        }
+                        bt_ops.push(op);
+                    }
                     "Tj" | "TJ" | "'" | "\"" => {
-                        bt_text.push_str(&extract_text_from_operands(&op.operator, &op.operands));
+                        let dec = gs_stack
+                            .last()
+                            .and_then(|s| s.1.as_deref())
+                            .and_then(|name| font_map.get(name));
+                        bt_text.push_str(&extract_text_with_font(&op.operator, &op.operands, dec));
                         bt_ops.push(op);
                     }
                     "ET" => {
@@ -224,13 +240,21 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
 
             match op.operator.as_str() {
                 "q" => {
-                    let top = *gs_stack.last().unwrap_or(&false);
+                    let top = gs_stack.last().cloned().unwrap_or((false, None));
                     gs_stack.push(top);
                     new_ops.push(op);
                 }
                 "Q" => {
                     if gs_stack.len() > 1 {
                         gs_stack.pop();
+                    }
+                    new_ops.push(op);
+                }
+                "Tf" => {
+                    if let Some(Object::Name(name)) = op.operands.first() {
+                        if let Some(top) = gs_stack.last_mut() {
+                            top.1 = Some(String::from_utf8_lossy(name).to_string());
+                        }
                     }
                     new_ops.push(op);
                 }
@@ -241,7 +265,7 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
                         is_low = low_alpha_names.contains(s.as_ref());
                     }
                     if let Some(top) = gs_stack.last_mut() {
-                        *top = is_low;
+                        top.0 = is_low;
                     }
                     if !(opts.strip_low_alpha && is_low) {
                         new_ops.push(op);
@@ -254,7 +278,7 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
                         }
                         _ => false,
                     });
-                    let in_low_alpha = *gs_stack.last().unwrap_or(&false);
+                    let in_low_alpha = gs_stack.last().map(|s| s.0).unwrap_or(false);
                     if !is_repeated && !(opts.strip_low_alpha && in_low_alpha) {
                         new_ops.push(op);
                     }
@@ -262,7 +286,7 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
                 "BT" => {
                     in_bt = true;
                     bt_rotated = false;
-                    bt_low_alpha = *gs_stack.last().unwrap_or(&false);
+                    bt_low_alpha = gs_stack.last().map(|s| s.0).unwrap_or(false);
                     bt_text.clear();
                     bt_ops.clear();
                     bt_ops.push(op);
@@ -273,9 +297,7 @@ pub fn pdf_strip_watermarks(pdf: &[u8], opts_json: &Value) -> Result<Vec<u8>> {
             }
         }
 
-        let encoded = Content { operations: new_ops }
-            .encode()
-            .map_err(|e| ParamError::new(format!("failed to encode cleaned stream: {e}")))?;
+        let encoded = encode_operations_safe(&new_ops)?;
         let new_stream = make_compressed_stream(Dictionary::new(), &encoded)?;
         let stream_id = doc.add_object(Object::Stream(new_stream));
         if let Ok(page_dict) = doc.get_dictionary_mut(page_id) {

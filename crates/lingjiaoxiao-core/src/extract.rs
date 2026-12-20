@@ -7,8 +7,9 @@ use lopdf::{Document, Object, ObjectId};
 use serde_json::{json, Value};
 
 use crate::error::{ParamError, Result};
+use crate::cmap::{build_page_font_map, extract_text_with_font, sanitize_extracted_text};
 use crate::pdf_util::{
-    dict_get_string, extract_text_from_operands, load_pdf, obj_as_f64, page_ext_gstates,
+    dict_get_string, get_page_content_safe, load_pdf, obj_as_f64, page_ext_gstates, strip_nul,
 };
 
 pub struct ExtractOpts {
@@ -83,13 +84,15 @@ fn extract_page_lines(
     page_id: ObjectId,
     strip_watermarks: bool,
 ) -> (Vec<String>, usize) {
-    let Ok(raw) = doc.get_page_content(page_id) else {
+    let raw = get_page_content_safe(doc, page_id);
+    if raw.is_empty() {
         return (Vec::new(), 0);
-    };
+    }
     let Ok(content) = Content::decode(&raw) else {
         return (Vec::new(), 0);
     };
 
+    let font_map = build_page_font_map(doc, page_id);
     let low_alpha_names: BTreeSet<String> = page_ext_gstates(doc, page_id)
         .into_iter()
         .filter(|(_, (ca, cap_ca))| *ca < 0.6 || *cap_ca < 0.6)
@@ -99,7 +102,8 @@ fn extract_page_lines(
     let mut lines: Vec<String> = Vec::new();
     let mut removed_blocks = 0usize;
 
-    let mut gs_stack: Vec<bool> = vec![false];
+    // Graphics state stack: (low_alpha, current_font_resource_name)
+    let mut gs_stack: Vec<(bool, Option<String>)> = vec![(false, None)];
     let mut mc_skip_depth: usize = 0;
 
     let mut in_bt = false;
@@ -112,7 +116,7 @@ fn extract_page_lines(
     for op in &content.operations {
         match op.operator.as_str() {
             "q" => {
-                let top = *gs_stack.last().unwrap_or(&false);
+                let top = gs_stack.last().cloned().unwrap_or((false, None));
                 gs_stack.push(top);
             }
             "Q" => {
@@ -124,7 +128,14 @@ fn extract_page_lines(
                 if let Some(Object::Name(name)) = op.operands.first() {
                     let s = String::from_utf8_lossy(name);
                     if let Some(top) = gs_stack.last_mut() {
-                        *top = low_alpha_names.contains(s.as_ref());
+                        top.0 = low_alpha_names.contains(s.as_ref());
+                    }
+                }
+            }
+            "Tf" => {
+                if let Some(Object::Name(name)) = op.operands.first() {
+                    if let Some(top) = gs_stack.last_mut() {
+                        top.1 = Some(String::from_utf8_lossy(name).to_string());
                     }
                 }
             }
@@ -162,7 +173,7 @@ fn extract_page_lines(
                 if mc_skip_depth == 0 {
                     in_bt = true;
                     bt_rotated = false;
-                    bt_low_alpha = *gs_stack.last().unwrap_or(&false);
+                    bt_low_alpha = gs_stack.last().map(|s| s.0).unwrap_or(false);
                     bt_lines.clear();
                     cur_line.clear();
                     last_y = None;
@@ -200,7 +211,11 @@ fn extract_page_lines(
                 if (op.operator == "'" || op.operator == "\"") && !cur_line.is_empty() {
                     bt_lines.push(std::mem::take(&mut cur_line));
                 }
-                let piece = extract_text_from_operands(&op.operator, &op.operands);
+                let dec = gs_stack
+                    .last()
+                    .and_then(|s| s.1.as_deref())
+                    .and_then(|name| font_map.get(name));
+                let piece = extract_text_with_font(&op.operator, &op.operands, dec);
                 if !piece.is_empty() {
                     cur_line.push_str(&piece);
                 }
@@ -233,7 +248,10 @@ pub fn pdf_clean_text(raw: &str, opts_json: &Value) -> Result<String> {
 }
 
 fn clean_text_internal(raw: &str, opts: &ExtractOpts) -> (String, usize) {
-    let mut text = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let mut text = strip_nul(raw.replace("\r\n", "\n").replace('\r', "\n"));
+    if opts.clean_noise {
+        text = sanitize_extracted_text(&text);
+    }
 
     if opts.clean_noise {
         text = text

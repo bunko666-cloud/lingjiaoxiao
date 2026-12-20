@@ -1,0 +1,18 @@
+[workspace]
+members = [
+    "crates/lingjiaoxiao-core",
+    "crates/lingjiaoxiao-pg",
+    "crates/lingjiaoxiao-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.1"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/bunko666-cloud/lingjiaoxiao"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

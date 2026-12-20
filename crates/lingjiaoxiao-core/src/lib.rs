@@ -1,178 +1,28 @@
-//! 領角鴞 (lingjiaoxiao) 0.1.0 — Pure-Rust In-Database PDF Processing for PostgreSQL (pgrx 0.19.5).
+//! 領角鴞 (lingjiaoxiao-core) 0.1.1 — Pure-Rust PDF Inspection, Extraction, Watermark Stripping & Composition Core.
 //!
-//! 16 IMMUTABLE + PARALLEL SAFE + STRICT pure functions:
+//! Zero `pgrx` and zero C/FFI dependencies. Shared 100% identically by:
+//!   - `lingjiaoxiao` (PostgreSQL 19 `pgrx` extension)
+//!   - `lingjiaoxiao-cli` (standalone `lingjiaoxiao` CLI with `batch` directory mode)
+//!
+//! 16 deterministic pure functions:
 //!   - Group A: pdf_inspect, pdf_fonts, pdf_scan_pages, pdf_detect_watermarks
 //!   - Group B: pdf_extract_text, pdf_extract_pages, pdf_clean_text, pdf_extract_kv
 //!   - Group C: pdf_strip_watermarks, pdf_sanitize, pdf_slice, pdf_merge
 //!   - Group D: pdf_from_text, pdf_from_table, pdf_compose, pdf_stamp
 
-use pgrx::prelude::*;
-use pgrx::JsonB;
+pub mod cmap;
+pub mod compose;
+pub mod error;
+pub mod extract;
+pub mod inspect;
+pub mod modify;
+pub mod pdf_util;
 
-mod compose;
-mod error;
-mod extract;
-mod inspect;
-mod modify;
-mod pdf_util;
-
-use error::ParamError;
-
-::pgrx::pg_module_magic!(name, version);
-
-fn fail(msg: String) -> ! {
-    ereport!(
-        ERROR,
-        PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-        format!("lingjiaoxiao: {msg}")
-    );
-}
-
-fn ok<T>(r: error::Result<T>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(ParamError(m)) => fail(m),
-    }
-}
-
-// =========================================================================
-// Group A: Inspection, Fonts, Scan Pages & Watermark Diagnostics (4)
-// =========================================================================
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_inspect(pdf: Vec<u8>) -> JsonB {
-    JsonB(ok(inspect::pdf_inspect(&pdf)))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_fonts(pdf: Vec<u8>) -> JsonB {
-    JsonB(ok(inspect::pdf_fonts(&pdf)))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_scan_pages(pdf: Vec<u8>) -> JsonB {
-    JsonB(ok(inspect::pdf_scan_pages(&pdf)))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_detect_watermarks(pdf: Vec<u8>) -> JsonB {
-    JsonB(ok(inspect::pdf_detect_watermarks(&pdf)))
-}
-
-// =========================================================================
-// Group B: Text Extraction, Cleaning & Structured KV Extraction (4)
-// =========================================================================
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_extract_text(
-    pdf: Vec<u8>,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> String {
-    ok(extract::pdf_extract_text(&pdf, &opts.0))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_extract_pages(
-    pdf: Vec<u8>,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> JsonB {
-    JsonB(ok(extract::pdf_extract_pages(&pdf, &opts.0)))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_clean_text(
-    raw: &str,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> String {
-    ok(extract::pdf_clean_text(raw, &opts.0))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_extract_kv(
-    pdf: Vec<u8>,
-    keys: Vec<Option<String>>,
-) -> JsonB {
-    JsonB(ok(extract::pdf_extract_kv(&pdf, &keys)))
-}
-
-// =========================================================================
-// Group C: Watermark Stripping, Sanitization, Slicing & Merging (4)
-// =========================================================================
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_strip_watermarks(
-    pdf: Vec<u8>,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> Vec<u8> {
-    ok(modify::pdf_strip_watermarks(&pdf, &opts.0))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_sanitize(
-    pdf: Vec<u8>,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> Vec<u8> {
-    ok(modify::pdf_sanitize(&pdf, &opts.0))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_slice(
-    pdf: Vec<u8>,
-    pages: Vec<Option<i32>>,
-) -> Vec<u8> {
-    ok(modify::pdf_slice(&pdf, &pages))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_merge(pdfs: pgrx::Array<'_, &[u8]>) -> Vec<u8> {
-    let items: Vec<Option<Vec<u8>>> = pdfs.iter().map(|o| o.map(|b| b.to_vec())).collect();
-    ok(modify::pdf_merge(&items))
-}
-
-// =========================================================================
-// Group D: High-Quality PDF Generation, Baseniao Composition & Stamping (4)
-// =========================================================================
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_from_text(
-    title: &str,
-    body: &str,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> Vec<u8> {
-    ok(compose::pdf_from_text(title, body, &opts.0))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_from_table(
-    title: &str,
-    headers: Vec<Option<String>>,
-    rows: JsonB,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> Vec<u8> {
-    ok(compose::pdf_from_table(title, &headers, &rows.0, &opts.0))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_compose(
-    doc: JsonB,
-    images: default!(pgrx::Array<'_, &[u8]>, "'{}'::bytea[]"),
-) -> Vec<u8> {
-    let items: Vec<Option<Vec<u8>>> = images.iter().map(|o| o.map(|b| b.to_vec())).collect();
-    ok(compose::pdf_compose(&doc.0, &items))
-}
-
-#[pg_extern(immutable, parallel_safe)]
-fn lingjiaoxiao_pdf_stamp(
-    pdf: Vec<u8>,
-    label: &str,
-    opts: default!(JsonB, "'{}'::jsonb"),
-) -> Vec<u8> {
-    ok(compose::pdf_stamp(&pdf, label, &opts.0))
-}
-
-// =========================================================================
-// Rust Unit Tests (cargo test --lib)
-// =========================================================================
+pub use compose::{pdf_compose, pdf_from_table, pdf_from_text, pdf_stamp};
+pub use error::{LingjiaoxiaoError, ParamError, Result};
+pub use extract::{pdf_clean_text, pdf_extract_kv, pdf_extract_pages, pdf_extract_text};
+pub use inspect::{pdf_detect_watermarks, pdf_fonts, pdf_inspect, pdf_scan_pages};
+pub use modify::{pdf_merge, pdf_sanitize, pdf_slice, pdf_strip_watermarks};
 
 #[cfg(test)]
 mod tests {
@@ -518,6 +368,137 @@ mod tests {
         assert_eq!(scan_res["pages"][0]["is_scan_only"], true);
         assert_eq!(scan_res["pages"][0]["recommend_ocr"], true);
         assert_eq!(scan_res["recommend_ocr_pages"][0], 1);
+    }
+
+
+    #[test]
+    fn test_tounicode_cmap_bfchar_bfrange_and_nul_strip() {
+        let cmap_src = br#"
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+1 begincodespacerange
+<00> <FF>
+<0000> <FFFF>
+endcodespacerange
+3 beginbfchar
+<01> <0048>
+<02> <00000069>
+<0020> <D83DDE00>
+endbfchar
+2 beginbfrange
+<03> <05> <0061>
+<06> <08> [<0058> <0059> <005A>]
+endbfrange
+endcmap
+"#;
+        let cmap = cmap::ToUnicodeCMap::parse(cmap_src);
+        assert_eq!(cmap.single_byte.get(&0x01).map(String::as_str), Some("H"));
+        assert_eq!(cmap.single_byte.get(&0x02).map(String::as_str), Some("i"));
+        assert_eq!(cmap.single_byte.get(&0x03).map(String::as_str), Some("a"));
+        assert_eq!(cmap.single_byte.get(&0x04).map(String::as_str), Some("b"));
+        assert_eq!(cmap.single_byte.get(&0x05).map(String::as_str), Some("c"));
+        assert_eq!(cmap.single_byte.get(&0x06).map(String::as_str), Some("X"));
+        assert_eq!(cmap.single_byte.get(&0x07).map(String::as_str), Some("Y"));
+        assert_eq!(cmap.single_byte.get(&0x08).map(String::as_str), Some("Z"));
+        assert_eq!(cmap.two_byte.get(&0x0020).map(String::as_str), Some("😀"));
+
+        // Verify NUL bytes are never emitted
+        let decoded = cmap.decode_with_fallback(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08], |_| None);
+        assert_eq!(decoded, "HiabcXYZ");
+        assert!(!decoded.contains('\0'));
+    }
+
+    #[test]
+    fn test_content_stream_concat_and_operator_serialization() {
+        // 1. Two separate /Contents streams ending in Q and starting with Q must not merge into QQ
+        let mut doc = lopdf::Document::with_version("1.4");
+        let s1 = doc.add_object(lopdf::Object::Stream(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"q 1 0 0 1 0 0 cm q Q".to_vec(),
+        )));
+        let s2 = doc.add_object(lopdf::Object::Stream(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"Q BT ET".to_vec(),
+        )));
+        let mut page = lopdf::Dictionary::new();
+        page.set("Type", lopdf::Object::Name(b"Page".to_vec()));
+        page.set(
+            "Contents",
+            lopdf::Object::Array(vec![
+                lopdf::Object::Reference(s1),
+                lopdf::Object::Reference(s2),
+            ]),
+        );
+        let pid = doc.add_object(lopdf::Object::Dictionary(page));
+
+        let raw = pdf_util::get_page_content_safe(&doc, pid);
+        let decoded = lopdf::content::Content::decode(&raw).expect("decode multi-stream");
+        let ops: Vec<&str> = decoded.operations.iter().map(|o| o.operator.as_str()).collect();
+        assert_eq!(ops, vec!["q", "cm", "q", "Q", "Q", "BT", "ET"]);
+        assert!(!ops.contains(&"QQ"));
+
+        // 2. Serializing consecutive Q operators must separate them with newline (never QQ)
+        let encoded = pdf_util::encode_operations_safe(&decoded.operations).expect("encode ops");
+        let encoded_str = String::from_utf8_lossy(&encoded);
+        assert!(!encoded_str.contains("QQ"), "encoded stream must never contain QQ: {encoded_str}");
+        assert!(encoded_str.contains("Q\nQ"), "consecutive Q must be separated by newline: {encoded_str}");
+    }
+
+    #[test]
+    fn test_nul_metadata_and_encrypted_pdf_rejection() {
+        // 1. NUL bytes in PDF metadata strings must be stripped cleanly for PostgreSQL jsonb/text
+        let mut doc = lopdf::Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let mut page = lopdf::Dictionary::new();
+        page.set("Type", lopdf::Object::Name(b"Page".to_vec()));
+        page.set("Parent", lopdf::Object::Reference(pages_id));
+        let pid = doc.add_object(lopdf::Object::Dictionary(page));
+        let mut pages = lopdf::Dictionary::new();
+        pages.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
+        pages.set("Kids", lopdf::Object::Array(vec![lopdf::Object::Reference(pid)]));
+        pages.set("Count", lopdf::Object::Integer(1));
+        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages));
+        let mut cat = lopdf::Dictionary::new();
+        cat.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        cat.set("Pages", lopdf::Object::Reference(pages_id));
+        let cid = doc.add_object(lopdf::Object::Dictionary(cat));
+        doc.trailer.set("Root", lopdf::Object::Reference(cid));
+
+        let mut info = lopdf::Dictionary::new();
+        info.set(
+            "Title",
+            lopdf::Object::String(b"Safe\0Title\0Text".to_vec(), lopdf::StringFormat::Literal),
+        );
+        let info_id = doc.add_object(lopdf::Object::Dictionary(info));
+        doc.trailer.set("Info", lopdf::Object::Reference(info_id));
+
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+        let inspected = inspect::pdf_inspect(&pdf_bytes).expect("inspect with NUL metadata");
+        assert_eq!(inspected["metadata"]["title"], "SafeTitleText");
+        assert_eq!(inspected["encrypted"], false);
+
+        // 2. An encrypted PDF whose /Encrypt dictionary cannot be decrypted with "" must fail cleanly
+        let mut enc_dict = lopdf::Dictionary::new();
+        enc_dict.set("Filter", lopdf::Object::Name(b"Standard".to_vec()));
+        enc_dict.set("V", lopdf::Object::Integer(2));
+        enc_dict.set("R", lopdf::Object::Integer(3));
+        enc_dict.set("Length", lopdf::Object::Integer(128));
+        enc_dict.set("P", lopdf::Object::Integer(-4));
+        enc_dict.set("O", lopdf::Object::String(vec![0xAA; 32], lopdf::StringFormat::Hexadecimal));
+        enc_dict.set("U", lopdf::Object::String(vec![0xBB; 32], lopdf::StringFormat::Hexadecimal));
+        let enc_id = doc.add_object(lopdf::Object::Dictionary(enc_dict));
+        doc.trailer.set("Encrypt", lopdf::Object::Reference(enc_id));
+        let mut enc_bytes = Vec::new();
+        doc.save_to(&mut enc_bytes).unwrap();
+
+        let err = inspect::pdf_inspect(&enc_bytes).expect_err("must reject password-locked PDF");
+        assert!(
+            err.0.contains("encrypted") && err.0.contains("password"),
+            "unexpected error message: {}",
+            err.0
+        );
     }
 
 }

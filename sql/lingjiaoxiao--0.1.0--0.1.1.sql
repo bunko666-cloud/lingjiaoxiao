@@ -1,0 +1,4 @@
+-- lingjiaoxiao 0.1.0 -> 0.1.1
+-- Shared library internal improvements only (auto-decrypt empty-password PDFs,
+-- /ToUnicode CMap + /Encoding decoding, safe multi-stream content concatenation
+-- & operator serialization, NUL byte stripping). All 16 SQL signatures unchanged.
