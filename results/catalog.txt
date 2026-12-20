@@ -1,0 +1,20 @@
+              proname               |                        args                        | returns | provolatile | proparallel | proisstrict 
+------------------------------------+----------------------------------------------------+---------+-------------+-------------+-------------
+ lingjiaoxiao_pdf_clean_text        | raw text, opts jsonb                               | text    | i           | s           | t
+ lingjiaoxiao_pdf_compose           | doc jsonb, images bytea[]                          | bytea   | i           | s           | t
+ lingjiaoxiao_pdf_detect_watermarks | pdf bytea                                          | jsonb   | i           | s           | t
+ lingjiaoxiao_pdf_extract_kv        | pdf bytea, keys text[]                             | jsonb   | i           | s           | t
+ lingjiaoxiao_pdf_extract_pages     | pdf bytea, opts jsonb                              | jsonb   | i           | s           | t
+ lingjiaoxiao_pdf_extract_text      | pdf bytea, opts jsonb                              | text    | i           | s           | t
+ lingjiaoxiao_pdf_fonts             | pdf bytea                                          | jsonb   | i           | s           | t
+ lingjiaoxiao_pdf_from_table        | title text, headers text[], rows jsonb, opts jsonb | bytea   | i           | s           | t
+ lingjiaoxiao_pdf_from_text         | title text, body text, opts jsonb                  | bytea   | i           | s           | t
+ lingjiaoxiao_pdf_inspect           | pdf bytea                                          | jsonb   | i           | s           | t
+ lingjiaoxiao_pdf_merge             | pdfs bytea[]                                       | bytea   | i           | s           | t
+ lingjiaoxiao_pdf_sanitize          | pdf bytea, opts jsonb                              | bytea   | i           | s           | t
+ lingjiaoxiao_pdf_scan_pages        | pdf bytea                                          | jsonb   | i           | s           | t
+ lingjiaoxiao_pdf_slice             | pdf bytea, pages integer[]                         | bytea   | i           | s           | t
+ lingjiaoxiao_pdf_stamp             | pdf bytea, label text, opts jsonb                  | bytea   | i           | s           | t
+ lingjiaoxiao_pdf_strip_watermarks  | pdf bytea, opts jsonb                              | bytea   | i           | s           | t
+(16 rows)
+

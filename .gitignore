@@ -1,0 +1,7 @@
+target/
+rust/target/
+tmp/
+logs/
+*.log
+!results/*.log
+.DS_Store

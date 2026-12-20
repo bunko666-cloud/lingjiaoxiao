@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', 'assets/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', 'assets/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APT_OPTS: -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+
+jobs:
+  rust-unit-tests:
+    name: Rust unit tests & SQL contract (PG 19 headers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore apt .deb cache
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-cache
+          key: apt-rust-pg19-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: |
+            apt-rust-pg19-${{ runner.os }}-
+
+      - name: Seed apt archives from cache
+        run: |
+          mkdir -p ~/apt-cache
+          n=$(find ~/apt-cache -name '*.deb' | wc -l); echo "cached debs: $n"
+          if [ "$n" -gt 0 ]; then sudo cp -n ~/apt-cache/*.deb /var/cache/apt/archives/ || true; fi
+
+      - name: Install PostgreSQL 19 dev headers and clang
+        run: |
+          retry() { for n in 1 2 3; do timeout 300 "$@" && return 0; echo "attempt $n failed: $*"; sleep 10; done; return 1; }
+          sudo install -d /usr/share/postgresql-common/pgdg
+          curl -fsSL --retry 3 --max-time 60 -o /tmp/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo install -m 0644 /tmp/pgdg.asc /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          retry sudo apt-get $APT_OPTS update -q
+          retry sudo apt-get $APT_OPTS install -y -q postgresql-server-dev-19 libclang-dev clang build-essential
+
+      - name: Save downloaded debs to cache dir
+        if: always()
+        run: |
+          cp -u /var/cache/apt/archives/*.deb ~/apt-cache/ 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-cache
+          du -sh ~/apt-cache || true
+
+      - name: Verify SQL schema contract (16 IMMUTABLE STRICT PARALLEL SAFE functions)
+        run: |
+          fn_count=$(grep -c '^CREATE  FUNCTION "lingjiaoxiao_' sql/lingjiaoxiao--0.1.0.sql)
+          pure_count=$(grep -c '^IMMUTABLE STRICT PARALLEL SAFE$' sql/lingjiaoxiao--0.1.0.sql)
+          echo "SQL functions: $fn_count, pure contracts: $pure_count"
+          test "$fn_count" -eq 16
+          test "$pure_count" -eq 16
+
+      - name: Check metadata and run Rust unit tests (zero warnings)
+        env:
+          PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/19/bin/pg_config
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo metadata --manifest-path rust/Cargo.toml --format-version 1 > /dev/null
+          cargo test --manifest-path rust/Cargo.toml --lib

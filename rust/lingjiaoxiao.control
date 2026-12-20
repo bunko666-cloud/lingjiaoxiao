@@ -1,0 +1,6 @@
+comment = 'lingjiaoxiao (領角鴞): Pure-Rust In-Database PDF Inspection, Cleaning, Watermark Removal & Composition'
+default_version = '@CARGO_VERSION@'
+module_pathname = '$libdir/lingjiaoxiao'
+relocatable = false
+superuser = true
+trusted = true
