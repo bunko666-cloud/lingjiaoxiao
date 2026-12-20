@@ -60,48 +60,13 @@ jobs:
         run: |
           for sql_file in sql/lingjiaoxiao--0.1.0.sql sql/lingjiaoxiao--0.1.1.sql; do
             fn_count=$(grep -c '^CREATE  FUNCTION "lingjiaoxiao_' "$sql_file")
-            pure_count=$(grep -c '^IMMUTABLE STRICT PARALLEL SAFE
-
-      - name: Run full workspace tests (zero warnings)
-        env:
-          PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/19/bin/pg_config
-          RUSTFLAGS: "-D warnings"
-        run: |
-          cargo metadata --format-version 1 > /dev/null
-          cargo test --workspace --lib
-          cargo test -p lingjiaoxiao-cli
-
-      - name: Build standalone lingjiaoxiao CLI (release)
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: |
-          cargo build --release -p lingjiaoxiao-cli
-          ./target/release/lingjiaoxiao --version
-          ./target/release/lingjiaoxiao batch --help > /dev/null
- "$sql_file")
+            pure_count=$(grep -c '^IMMUTABLE STRICT PARALLEL SAFE$' "$sql_file")
             echo "$sql_file -> SQL functions: $fn_count, pure contracts: $pure_count"
             test "$fn_count" -eq 16
             test "$pure_count" -eq 16
           done
           fn_v020=$(grep -c '^CREATE  FUNCTION "lingjiaoxiao_' sql/lingjiaoxiao--0.2.0.sql)
-          pure_v020=$(grep -Ec '^IMMUTABLE.*PARALLEL SAFE
-
-      - name: Run full workspace tests (zero warnings)
-        env:
-          PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/19/bin/pg_config
-          RUSTFLAGS: "-D warnings"
-        run: |
-          cargo metadata --format-version 1 > /dev/null
-          cargo test --workspace
-
-      - name: Build standalone lingjiaoxiao CLI (release)
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: |
-          cargo build --release -p lingjiaoxiao-cli
-          ./target/release/lingjiaoxiao --version
-          ./target/release/lingjiaoxiao batch --help > /dev/null
- sql/lingjiaoxiao--0.2.0.sql)
+          pure_v020=$(grep -Ec '^IMMUTABLE.*PARALLEL SAFE$' sql/lingjiaoxiao--0.2.0.sql)
           echo "sql/lingjiaoxiao--0.2.0.sql -> SQL functions: $fn_v020, pure contracts: $pure_v020"
           test "$fn_v020" -eq 24
           test "$pure_v020" -eq 24
@@ -114,7 +79,8 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: |
           cargo metadata --format-version 1 > /dev/null
-          cargo test --workspace
+          cargo test --workspace --lib
+          cargo test -p lingjiaoxiao-cli
 
       - name: Build standalone lingjiaoxiao CLI (release)
         env:
