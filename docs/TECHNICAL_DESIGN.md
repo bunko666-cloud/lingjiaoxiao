@@ -30,7 +30,7 @@
 這種分層帶來 4 個核心工程收益：
 
 1. **零跨環境依賴污染**：`lingjiaoxiao-core` 僅依賴純 Rust 套件（`lopdf`、`png`、`flate2`、`serde_json`、`sha2`、`hex`、`calamine`、`rust_xlsxwriter`、`encoding_rs`），完全不引入 `pgrx` 或 PostgreSQL 標頭檔。因此 `lingjiaoxiao-cli` 可以在沒有安裝資料庫的 macOS（Apple Silicon／Intel）與 Linux 機器上直接編譯與交叉編譯。
-2. **PostgreSQL 最佳化器友善（Pure Function Contract）**：`lingjiaoxiao-pg` 的 24 支核心 SQL 函式（加上 `lingjiaoxiao_version()` 共 25 個 `#[pg_extern]`）全數宣告為 `IMMUTABLE STRICT PARALLEL SAFE`，讓 PostgreSQL 19 查詢規劃器能自動啟動 Parallel Seq Scan 與多 Worker 平行執行：
+2. **PostgreSQL 最佳化器友善（Pure Function Contract）**：`lingjiaoxiao-pg` 的 24 支 SQL 函式（24 個 `#[pg_extern]`，沒有版本函式）全數宣告為 `IMMUTABLE STRICT PARALLEL SAFE`，讓 PostgreSQL 19 查詢規劃器能自動啟動 Parallel Seq Scan 與多 Worker 平行執行：
    - 實測 1,000 份 PDF 執行 `pdf_inspect`：4 Parallel Workers 僅需 **33.183 ms**（對比單 Worker 114.994 ms，加速 3.47 倍）。
    - 實測 1,000 列資料執行 `xlsx_from_json`：4 Parallel Workers 僅需 **117.820 ms**（對比單 Worker 451.595 ms，加速 3.83 倍）。
 3. **錯誤模型解耦與嚴格參數防呆**：核心層只回傳 `Result<T, LingjiaoxiaoError>`（別名 `ParamError`），不直接 `panic` 也不綁定資料庫錯誤 API，並透過 `validate_opts_keys` 拒絕所有未知 JSON 選項鍵。`lingjiaoxiao-pg` 統一將其映射為 PostgreSQL `ERRCODE_INVALID_PARAMETER_VALUE`（SQLSTATE `22023`）；`lingjiaoxiao-cli` 則將其格式化為 stderr 訊息與非 0 結束碼。
